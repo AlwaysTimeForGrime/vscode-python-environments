@@ -12,13 +12,6 @@
 
 import type { Pep440Version } from '@renovatebot/pep440';
 import type {
-    Capabilities,
-    CapabilityContext,
-    EnvironmentManagerCapability,
-    PackageManagerCapability,
-    Support,
-} from './capabilities.js';
-import type {
     Disposable,
     Event,
     FileChangeType,
@@ -31,6 +24,13 @@ import type {
     ThemeIcon,
     Uri,
 } from 'vscode';
+import type {
+    Capabilities,
+    CapabilityContext,
+    EnvironmentManagerCapability,
+    PackageManagerCapability,
+    Support,
+} from './capabilities.js';
 
 export type { Pep440Version } from '@renovatebot/pep440';
 
@@ -289,6 +289,26 @@ export type RefreshEnvironmentsScope = Uri | undefined;
 export type GetEnvironmentsScope = Uri | 'all' | 'global';
 
 /**
+ * Why an environment change event was fired. Consumers can use this to
+ * distinguish user-initiated selections from background re-resolution,
+ * and to ignore republish/routeability churn that does not reflect a
+ * real interpreter change.
+ */
+export type EnvironmentChangeReason =
+    /** setEnvironment/setEnvironments applied a selection (explicit or implicit). */
+    | 'selection'
+    /** A selection was cleared and the scope fell back to a discovered environment. */
+    | 'cleared'
+    /** refreshEnvironment re-resolved the effective environment. */
+    | 'refresh'
+    /** An unchanged environment was republished as a retry signal (notifyIfUnchanged). */
+    | 'republish'
+    /** An inline-script routing override was cleared, changing the effective manager. */
+    | 'reroute'
+    /** Inline-script routeability flipped, changing the effective environment. */
+    | 'routeability';
+
+/**
  * Event arguments for when the current Python environment changes.
  */
 export type DidChangeEnvironmentEventArgs = {
@@ -306,6 +326,12 @@ export type DidChangeEnvironmentEventArgs = {
      * The new Python environment after the change.
      */
     readonly new: PythonEnvironment | undefined;
+
+    /**
+     * What triggered this event. Undefined for events forwarded verbatim
+     * from environment managers.
+     */
+    readonly reason?: EnvironmentChangeReason;
 };
 
 /**
@@ -1199,7 +1225,6 @@ export interface PythonPackageManagerRegistrationApi {
      */
     registerPackageManager(manager: PackageManager, options?: { extensionId?: string }): Disposable;
 }
-
 
 /**
  * Controls how package version lookup failures are reported.

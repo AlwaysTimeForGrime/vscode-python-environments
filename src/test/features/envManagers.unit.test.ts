@@ -3,17 +3,22 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { explain as parsePep440Version } from '@renovatebot/pep440';
 import * as assert from 'assert';
 import * as path from 'path';
-import { explain as parsePep440Version } from '@renovatebot/pep440';
 import * as sinon from 'sinon';
 import { Uri } from 'vscode';
 import { DidChangeEnvironmentEventArgs, PythonEnvironment, PythonProject } from '../../api';
+import {
+    CONDA_MANAGER_ID,
+    DEFAULT_PACKAGE_MANAGER_ID,
+    SYSTEM_MANAGER_ID,
+    VENV_MANAGER_ID,
+} from '../../common/constants';
 import * as frameUtils from '../../common/utils/frameUtils';
 import * as workspaceApis from '../../common/workspace.apis';
 import { PythonEnvironmentManagers } from '../../features/envManagers';
 import type { PythonProjectManager } from '../../features/projectManager';
-import { SYSTEM_MANAGER_ID, DEFAULT_PACKAGE_MANAGER_ID, CONDA_MANAGER_ID, VENV_MANAGER_ID } from '../../common/constants';
 
 suite('PythonEnvironmentManagers - getEnvironment', () => {
     let sandbox: sinon.SinonSandbox;
@@ -79,11 +84,7 @@ suite('PythonEnvironmentManagers - getEnvironment', () => {
     /**
      * Registers a fake environment manager that returns predefined environments.
      */
-    function registerFakeManager(
-        managerId: string,
-        getStub: sinon.SinonStub,
-        getVersion?: sinon.SinonStub,
-    ): void {
+    function registerFakeManager(managerId: string, getStub: sinon.SinonStub, getVersion?: sinon.SinonStub): void {
         const fakeManager = {
             name: managerId.split(':')[1],
             displayName: managerId,
@@ -340,7 +341,10 @@ suite('PythonEnvironmentManagers - cross-manager global selection', () => {
             selectedSystemEnvironment.envId.id,
             'Global readback must return the selected non-venv environment',
         );
-        assert.ok(configuredVenvGet.notCalled, 'The configured venv manager must not serve the selected global readback');
+        assert.ok(
+            configuredVenvGet.notCalled,
+            'The configured venv manager must not serve the selected global readback',
+        );
     });
 });
 
@@ -458,6 +462,54 @@ suite('PythonEnvironmentManagers - refreshEnvironment', () => {
         await new Promise((resolve) => setImmediate(resolve));
 
         assert.strictEqual(changeEvents.length, 0, 'No change means no event');
+    });
+
+    test('should NOT fire change event when envId differs but executable is unchanged', async () => {
+        const env311Rebuilt: PythonEnvironment = {
+            ...env311,
+            envId: { id: 'system-311-rebuilt', managerId: SYSTEM_MANAGER_ID },
+            environmentPath: Uri.file('/usr/lib/python3.11'),
+            sysPrefix: '/usr/lib',
+        };
+        const getStub = sandbox.stub().resolves(env311Rebuilt);
+        registerFakeManager(SYSTEM_MANAGER_ID, getStub);
+
+        await envManagers.setEnvironment(undefined, env311, false);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const changeEvents: any[] = [];
+        envManagers.onDidChangeActiveEnvironment((e) => changeEvents.push(e));
+
+        await envManagers.refreshEnvironment(undefined);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        assert.strictEqual(
+            changeEvents.length,
+            0,
+            'Same executable must not fire a change event even when envId.id differs',
+        );
+    });
+
+    test('should fire change event when version changes at the same executable', async () => {
+        const env311Upgraded: PythonEnvironment = {
+            ...env311,
+            envId: { id: 'system-311-upgraded', managerId: SYSTEM_MANAGER_ID },
+            version: '3.11.16',
+        };
+        const getStub = sandbox.stub().resolves(env311Upgraded);
+        registerFakeManager(SYSTEM_MANAGER_ID, getStub);
+
+        await envManagers.setEnvironment(undefined, env311, false);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const changeEvents: any[] = [];
+        envManagers.onDidChangeActiveEnvironment((e) => changeEvents.push(e));
+
+        await envManagers.refreshEnvironment(undefined);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        assert.strictEqual(changeEvents.length, 1, 'Version change at same executable must fire a change event');
+        assert.strictEqual(changeEvents[0].new?.version, '3.11.16');
     });
 
     test('should do nothing when no manager found for scope', async () => {
@@ -759,6 +811,39 @@ suite('PythonEnvironmentManagers - selection stored by a non-default manager', (
 
         assert.strictEqual(changeEvents.length, 0);
         assert.strictEqual(envManagers.getLastKnownEnvironment(projectUri)?.envId.id, configured.envId.id);
+    });
+
+    test('change events are tagged with their provenance reason', async () => {
+        await envManagers.setEnvironment(projectUri, configured, false, { explicit: true });
+        await flush();
+        const changeEvents: DidChangeEnvironmentEventArgs[] = [];
+        envManagers.onDidChangeActiveEnvironment((e) => changeEvents.push(e));
+
+        venvGet.resolves(localVenv);
+        await envManagers.setEnvironment(projectUri, localVenv, false);
+        await flush();
+        assert.deepStrictEqual(
+            changeEvents.map((e) => e.reason),
+            ['selection'],
+        );
+
+        changeEvents.length = 0;
+        venvGet.resolves(newestGlobal);
+        await envManagers.refreshEnvironment(projectUri);
+        await flush();
+        assert.deepStrictEqual(
+            changeEvents.map((e) => e.reason),
+            ['refresh'],
+        );
+
+        changeEvents.length = 0;
+        venvGet.resolves(localVenv);
+        await envManagers.setEnvironment(projectUri, undefined);
+        await flush();
+        assert.deepStrictEqual(
+            changeEvents.map((e) => e.reason),
+            ['cleared'],
+        );
     });
 
     test('refreshEnvironment switches to a venv once the default manager has one', async () => {

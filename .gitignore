@@ -1,6 +1,7 @@
 out
 dist
 node_modules
+python-env-tools/
 .vscode-test/
 src/test/integration/test-workspace/**/pyenvs-*/
 *.vsix

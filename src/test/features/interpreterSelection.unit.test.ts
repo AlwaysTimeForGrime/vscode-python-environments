@@ -14,10 +14,18 @@ import {
     PythonProject,
     SetEnvironmentScope,
 } from '../../api';
+import {
+    CONDA_MANAGER_ID,
+    DEFAULT_PACKAGE_MANAGER_ID,
+    SYSTEM_MANAGER_ID,
+    VENV_MANAGER_ID,
+} from '../../common/constants';
+import * as frameUtils from '../../common/utils/frameUtils';
 import { normalizePath } from '../../common/utils/pathUtils';
 import * as windowApis from '../../common/window.apis';
 import * as workspaceApis from '../../common/workspace.apis';
-import * as frameUtils from '../../common/utils/frameUtils';
+import * as discoveryConsent from '../../features/discoveryConsent';
+import { EnvironmentManagers, PythonEnvironmentManagers } from '../../features/envManagers';
 import {
     applyInitialEnvironmentSelection,
     registerInterpreterSettingsChangeListener,
@@ -25,12 +33,10 @@ import {
     resolveEnvironmentByPriority,
     resolveGlobalEnvironmentByPriority,
 } from '../../features/interpreterSelection';
-import * as helpers from '../../helpers';
-import { EnvironmentManagers, PythonEnvironmentManagers } from '../../features/envManagers';
 import type { PythonProjectManager } from '../../features/projectManager';
-import type { InternalEnvironmentManager } from '../../managers/common/registeredManagers';
+import * as helpers from '../../helpers';
 import { NativePythonFinder } from '../../managers/common/nativePythonFinder';
-import { VENV_MANAGER_ID, SYSTEM_MANAGER_ID, DEFAULT_PACKAGE_MANAGER_ID, CONDA_MANAGER_ID } from '../../common/constants';
+import type { InternalEnvironmentManager } from '../../managers/common/registeredManagers';
 
 /**
  * Creates a mock WorkspaceConfiguration for testing.
@@ -79,6 +85,9 @@ suite('Interpreter Selection - Priority Chain', () => {
 
     setup(() => {
         sandbox = sinon.createSandbox();
+        // Discovery consent is opt-in; default tests to consented so Priority-4
+        // auto-discovery behaves as before. Consent-specific tests override this.
+        sandbox.stub(discoveryConsent, 'isDiscoveryConsented').returns(true);
 
         // Create mock managers
         mockVenvManager = {
@@ -374,10 +383,12 @@ suite('Interpreter Selection - Priority Chain', () => {
 
             sandbox.stub(workspaceApis, 'getConfiguration').returns(createMockConfig([]) as WorkspaceConfiguration);
             sandbox.stub(workspaceApis, 'getWorkspaceFolder').returns(undefined);
-            sandbox.stub(workspaceApis, 'getWorkspaceFolders').returns([
-                { name: 'workspace', uri: workspaceUri } as WorkspaceFolder,
-                { name: 'other', uri: otherUri } as WorkspaceFolder,
-            ]);
+            sandbox
+                .stub(workspaceApis, 'getWorkspaceFolders')
+                .returns([
+                    { name: 'workspace', uri: workspaceUri } as WorkspaceFolder,
+                    { name: 'other', uri: otherUri } as WorkspaceFolder,
+                ]);
             sandbox.stub(helpers, 'getUserConfiguredSetting').callsFake((section: string, key: string) => {
                 if (section === 'python' && key === 'defaultInterpreterPath') {
                     return relativeInterpreterPath;
@@ -801,6 +812,46 @@ suite('Interpreter Selection - Priority Chain', () => {
                 /No environment managers available/,
             );
         });
+
+        test('should block auto-discovery when consent is not granted', async () => {
+            sandbox.stub(workspaceApis, 'getConfiguration').returns(createMockConfig([]) as WorkspaceConfiguration);
+            sandbox.stub(helpers, 'getUserConfiguredSetting').returns(undefined);
+            (discoveryConsent.isDiscoveryConsented as sinon.SinonStub).returns(false);
+            mockVenvManager.get.resolves(mockVenvEnv);
+
+            const result = await resolveEnvironmentByPriority(
+                testUri,
+                mockEnvManagers as unknown as EnvironmentManagers,
+                mockProjectManager as unknown as PythonProjectManager,
+                mockNativeFinder as unknown as NativePythonFinder,
+                mockApi as unknown as PythonEnvironmentApi,
+            );
+
+            assert.strictEqual(result.source, 'autoDiscovery');
+            assert.strictEqual(result.discoveryBlocked, true);
+            // Fallback manager is returned for telemetry, but no discovery ran.
+            assert.strictEqual(result.manager.id, VENV_MANAGER_ID);
+            assert.ok(mockVenvManager.get.notCalled);
+            assert.ok(mockSystemManager.get.notCalled);
+        });
+
+        test('should block global auto-discovery when consent is not granted', async () => {
+            sandbox.stub(workspaceApis, 'getConfiguration').returns(createMockConfig([]) as WorkspaceConfiguration);
+            sandbox.stub(helpers, 'getUserConfiguredSetting').returns(undefined);
+            (discoveryConsent.isDiscoveryConsented as sinon.SinonStub).returns(false);
+
+            const result = await resolveGlobalEnvironmentByPriority(
+                mockEnvManagers as unknown as EnvironmentManagers,
+                mockNativeFinder as unknown as NativePythonFinder,
+                mockApi as unknown as PythonEnvironmentApi,
+            );
+
+            assert.strictEqual(result.source, 'autoDiscovery');
+            assert.strictEqual(result.discoveryBlocked, true);
+            assert.strictEqual(result.manager.id, SYSTEM_MANAGER_ID);
+            assert.ok(mockVenvManager.get.notCalled);
+            assert.ok(mockSystemManager.get.notCalled);
+        });
     });
 
     suite('Edge Cases', () => {
@@ -910,6 +961,9 @@ suite('Interpreter Selection - applyInitialEnvironmentSelection', () => {
 
     setup(() => {
         sandbox = sinon.createSandbox();
+        // Discovery consent is opt-in; default tests to consented so Priority-4
+        // auto-discovery behaves as before. Consent-specific tests override this.
+        sandbox.stub(discoveryConsent, 'isDiscoveryConsented').returns(true);
         resetSettingWarnings();
 
         mockVenvManager = {
@@ -980,6 +1034,27 @@ suite('Interpreter Selection - applyInitialEnvironmentSelection', () => {
         const callArgs = mockEnvManagers.setEnvironment.firstCall.args;
         assert.strictEqual(callArgs[2], false, 'shouldPersistSettings should be false');
         assert.deepStrictEqual(callArgs[3], { explicit: false }, 'auto-discovery is not an explicit selection');
+    });
+
+    test('should resolve undefined without discovery when consent is not granted', async () => {
+        sandbox.stub(workspaceApis, 'getWorkspaceFolders').returns([{ uri: testUri, name: 'test', index: 0 }]);
+        sandbox.stub(workspaceApis, 'getConfiguration').returns(createMockConfig([]) as WorkspaceConfiguration);
+        sandbox.stub(helpers, 'getUserConfiguredSetting').returns(undefined);
+        sandbox.stub(windowApis, 'showWarningMessage').resolves(undefined);
+        (discoveryConsent.isDiscoveryConsented as sinon.SinonStub).returns(false);
+
+        await applyInitialEnvironmentSelection(
+            mockEnvManagers as unknown as EnvironmentManagers,
+            mockProjectManager as unknown as PythonProjectManager,
+            mockNativeFinder as unknown as NativePythonFinder,
+            mockApi as unknown as PythonEnvironmentApi,
+        );
+
+        // Blocked discovery must not call manager.get() — that call IS the discovery.
+        assert.ok(mockVenvManager.get.notCalled, 'venv manager.get should not run without consent');
+        assert.ok(mockEnvManagers.setEnvironment.called);
+        const callArgs = mockEnvManagers.setEnvironment.firstCall.args;
+        assert.strictEqual(callArgs[1], undefined, 'environment should be undefined when discovery is blocked');
     });
 
     test('should process all workspace folders', async () => {
@@ -1252,7 +1327,11 @@ suite('Interpreter Selection - applyInitialEnvironmentSelection', () => {
             );
         };
 
-        registerManager('venv', async () => venvEnvironment, async () => {});
+        registerManager(
+            'venv',
+            async () => venvEnvironment,
+            async () => {},
+        );
         registerManager(
             'system',
             async () => currentSystemEnvironment,
@@ -1365,10 +1444,7 @@ suite('Interpreter Selection - applyInitialEnvironmentSelection', () => {
             );
             selection.setSystemEnvironment(laterSystemEnvironment);
 
-            assert.strictEqual(
-                (await selection.envManagers.getEnvironment(testUri))?.envId.id,
-                venvFallback.envId.id,
-            );
+            assert.strictEqual((await selection.envManagers.getEnvironment(testUri))?.envId.id, venvFallback.envId.id);
         } finally {
             selection.envManagers.dispose();
         }
@@ -1567,16 +1643,64 @@ suite('Interpreter Selection - applyInitialEnvironmentSelection', () => {
 
         // Workspace folder should have resolved (venv found) and global scope was attempted
         assert.ok(mockEnvManagers.setEnvironment.called, 'setEnvironment should be called for workspace folder');
-        assert.ok(
-            mockEnvManagers.setEnvironments.called,
-            'setEnvironments should be called for deferred global scope',
+        assert.ok(mockEnvManagers.setEnvironments.called, 'setEnvironments should be called for deferred global scope');
+
+        // The stale managerNotRegistered warning must NOT be shown. A separate
+        // "no interpreter found" warning may fire legitimately here (hatch is
+        // registered but returns no environment for global scope).
+        const settingErrorCalls = showWarnStub
+            .getCalls()
+            .filter((call) => String(call.args[0]).includes('could not be applied'));
+        assert.strictEqual(
+            settingErrorCalls.length,
+            0,
+            'showWarningMessage must NOT be called with a setting error when manager registered before notification',
+        );
+    });
+
+    test('should warn when a scope resolves to no interpreter and dedup repeat runs', async () => {
+        sandbox.stub(workspaceApis, 'getWorkspaceFolders').returns([{ uri: testUri, name: 'test', index: 0 }]);
+        sandbox.stub(workspaceApis, 'getConfiguration').returns(createMockConfig([]) as WorkspaceConfiguration);
+        sandbox.stub(helpers, 'getUserConfiguredSetting').returns(undefined);
+        const showWarnStub = sandbox.stub(windowApis, 'showWarningMessage').resolves(undefined);
+
+        // Both managers report no environment: folder and global scopes resolve to undefined.
+        mockVenvManager.get.resolves(undefined);
+        mockSystemManager.get.resolves(undefined);
+
+        await applyInitialEnvironmentSelection(
+            mockEnvManagers as unknown as EnvironmentManagers,
+            mockProjectManager as unknown as PythonProjectManager,
+            mockNativeFinder as unknown as NativePythonFinder,
+            mockApi as unknown as PythonEnvironmentApi,
         );
 
-        // Warning must NOT be shown because the error was stale on both paths
+        const missingInterpreterCalls = showWarnStub
+            .getCalls()
+            .filter((call) => String(call.args[0]).includes('No Python interpreter found'));
         assert.strictEqual(
-            showWarnStub.called,
-            false,
-            'showWarningMessage must NOT be called when manager registered before notification',
+            missingInterpreterCalls.length,
+            2,
+            'Expected one missing-interpreter warning for the folder scope and one for global scope',
+        );
+        assert.ok(
+            missingInterpreterCalls.some((call) => String(call.args[0]).includes('test')),
+            'Folder warning should name the unresolved folder',
+        );
+
+        // A second selection run must not re-prompt (warnedSettings dedup).
+        showWarnStub.resetHistory();
+        await applyInitialEnvironmentSelection(
+            mockEnvManagers as unknown as EnvironmentManagers,
+            mockProjectManager as unknown as PythonProjectManager,
+            mockNativeFinder as unknown as NativePythonFinder,
+            mockApi as unknown as PythonEnvironmentApi,
+        );
+        assert.strictEqual(
+            showWarnStub.getCalls().filter((call) => String(call.args[0]).includes('No Python interpreter found'))
+                .length,
+            0,
+            'Missing-interpreter warning must be deduplicated across runs',
         );
     });
 });
@@ -1602,6 +1726,9 @@ suite('Interpreter Selection - resolveGlobalEnvironmentByPriority', () => {
 
     setup(() => {
         sandbox = sinon.createSandbox();
+        // Discovery consent is opt-in; default tests to consented so Priority-4
+        // auto-discovery behaves as before. Consent-specific tests override this.
+        sandbox.stub(discoveryConsent, 'isDiscoveryConsented').returns(true);
 
         mockVenvManager = {
             id: VENV_MANAGER_ID,
@@ -1851,6 +1978,9 @@ suite('Interpreter Selection - registerInterpreterSettingsChangeListener', () =>
 
     setup(() => {
         sandbox = sinon.createSandbox();
+        // Discovery consent is opt-in; default tests to consented so Priority-4
+        // auto-discovery behaves as before. Consent-specific tests override this.
+        sandbox.stub(discoveryConsent, 'isDiscoveryConsented').returns(true);
 
         mockVenvManager = {
             id: VENV_MANAGER_ID,
@@ -2009,18 +2139,12 @@ suite('Interpreter Selection - registerInterpreterSettingsChangeListener', () =>
         const missingInterpreter = path.join(testUri.fsPath, 'missing', 'python');
         const correctedInterpreter = path.join(testUri.fsPath, 'environment-b', 'python');
         let configuredInterpreter = missingInterpreter;
-        sandbox.stub(helpers, 'getUserConfiguredSetting').callsFake(
-            (section: string, key: string, scope?: Uri) => {
-                if (
-                    scope?.fsPath === testUri.fsPath &&
-                    section === 'python' &&
-                    key === 'defaultInterpreterPath'
-                ) {
-                    return configuredInterpreter;
-                }
-                return undefined;
-            },
-        );
+        sandbox.stub(helpers, 'getUserConfiguredSetting').callsFake((section: string, key: string, scope?: Uri) => {
+            if (scope?.fsPath === testUri.fsPath && section === 'python' && key === 'defaultInterpreterPath') {
+                return configuredInterpreter;
+            }
+            return undefined;
+        });
 
         mockNativeFinder.resolve.callsFake(async (interpreterPath: string) => {
             if (interpreterPath === correctedInterpreter) {
@@ -2222,6 +2346,9 @@ suite('Interpreter Selection - Settings over Cache Priority', () => {
 
     setup(() => {
         sandbox = sinon.createSandbox();
+        // Discovery consent is opt-in; default tests to consented so Priority-4
+        // auto-discovery behaves as before. Consent-specific tests override this.
+        sandbox.stub(discoveryConsent, 'isDiscoveryConsented').returns(true);
 
         mockVenvManager = {
             id: VENV_MANAGER_ID,
@@ -2401,6 +2528,9 @@ suite('Interpreter Selection - Multi-Root Workspace', () => {
 
     setup(() => {
         sandbox = sinon.createSandbox();
+        // Discovery consent is opt-in; default tests to consented so Priority-4
+        // auto-discovery behaves as before. Consent-specific tests override this.
+        sandbox.stub(discoveryConsent, 'isDiscoveryConsented').returns(true);
 
         mockVenvManager = {
             id: VENV_MANAGER_ID,
@@ -2560,9 +2690,7 @@ suite('Interpreter Selection - Multi-Root Workspace', () => {
                 return createMockConfig([{ path: '.', envManager: VENV_MANAGER_ID }]) as WorkspaceConfiguration;
             }
             if (scopeUri?.fsPath === folder2Uri.fsPath) {
-                return createMockConfig([
-                    { path: '.', envManager: SYSTEM_MANAGER_ID },
-                ]) as WorkspaceConfiguration;
+                return createMockConfig([{ path: '.', envManager: SYSTEM_MANAGER_ID }]) as WorkspaceConfiguration;
             }
             return createMockConfig([]) as WorkspaceConfiguration;
         });

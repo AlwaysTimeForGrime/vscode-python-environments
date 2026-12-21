@@ -46,6 +46,7 @@ import { NewPackageProject } from './features/creators/newPackageProject';
 import { NewScriptProject } from './features/creators/newScriptProject';
 import type { ProjectCreators } from './features/creators/projectCreators';
 import { ProjectCreatorsImpl } from './features/creators/projectCreators';
+import { promptForDiscoveryConsentIfNeeded } from './features/discoveryConsent';
 import {
     addPythonProjectCommand,
     clearEnvironmentCachesCommand,
@@ -104,10 +105,7 @@ import { updateViewsAndStatus } from './features/views/revealHandler';
 import { TemporaryStateManager } from './features/views/temporaryStateManager';
 import { PythonEnvTreeItem } from './features/views/treeViewItems';
 import { registerWorkspacePythonContext } from './features/views/workspacePythonContext';
-import {
-    getEnvManagerAndPackageManagerConfigLevels,
-    runPetInTerminalImpl,
-} from './helpers';
+import { getEnvManagerAndPackageManagerConfigLevels, runPetInTerminalImpl } from './helpers';
 import {
     prepareInlineScriptFeatures,
     scheduleInlineScriptActivationDiscovery,
@@ -298,7 +296,9 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
     const requestInlineScriptFeatureActivation = () => {
         void enableInlineScriptFeature().catch(() => undefined);
     };
-    context.subscriptions.push(inlineScriptFeatureActivation.onDidRequestActivation(requestInlineScriptFeatureActivation));
+    context.subscriptions.push(
+        inlineScriptFeatureActivation.onDidRequestActivation(requestInlineScriptFeatureActivation),
+    );
     if (inlineScriptFeatureActivation.activationRequested) {
         requestInlineScriptFeatureActivation();
     }
@@ -785,6 +785,11 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
                 globalScopeDeferredRef,
             );
 
+            // One-time post-install consent prompt for interpreter discovery.
+            // Fire-and-forget: the notification must not block activation, and
+            // accepting it re-runs selection via the settings-change listener.
+            void promptForDiscoveryConsentIfNeeded();
+
             // Register listener for interpreter settings changes for interpreter re-selection
             failureStage = 'settingsListener';
             stageWatch.reset();
@@ -840,19 +845,27 @@ export async function disposeAll(disposables: IDisposable[]): Promise<void> {
     await Promise.all(
         disposables.map(async (d) => {
             try {
-                return Promise.resolve(d.dispose());
-            } catch (_err) {
+                await d.dispose();
+            } catch {
                 // do nothing
             }
-            return Promise.resolve();
         }),
     );
 }
 
 export async function deactivate(context: ExtensionContext) {
-    await disposeAll(context.subscriptions);
-    if (context.subscriptions?.length) {
-        context.subscriptions.length = 0; // Clear subscriptions to prevent memory leaks
+    try {
+        await disposeAll(context.subscriptions ?? []);
+        if (context.subscriptions?.length) {
+            context.subscriptions.length = 0; // Clear subscriptions to prevent memory leaks
+        }
+    } catch {
+        // The extension host may already be partially torn down during
+        // shutdown; deactivate must never throw.
     }
-    traceInfo('Python Environments extension deactivated.');
+    try {
+        traceInfo('Python Environments extension deactivated.');
+    } catch {
+        // The output channel may already be closed during shutdown.
+    }
 }

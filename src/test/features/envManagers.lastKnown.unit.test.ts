@@ -22,15 +22,15 @@ import {
     PythonEnvironmentId,
     PythonProject,
 } from '../../api';
+import { DEFAULT_PACKAGE_MANAGER_ID, INLINE_SCRIPT_MANAGER_ID } from '../../common/constants';
 import * as extensionApis from '../../common/extension.apis';
 import { InlineScriptMetadata } from '../../common/inlineScript/metadata';
 import { InlineScriptRoutingRegistry } from '../../common/inlineScript/routingRegistry';
 import { PythonEnvironmentManagers } from '../../features/envManagers';
-import * as settingHelpers from '../../features/settings/settingHelpers';
 import type { PythonProjectManager } from '../../features/projectManager';
+import * as settingHelpers from '../../features/settings/settingHelpers';
 import type { InternalPackageManager } from '../../managers/common/registeredManagers';
 import { setupNonThenable } from '../mocks/helper';
-import { DEFAULT_PACKAGE_MANAGER_ID, INLINE_SCRIPT_MANAGER_ID } from '../../common/constants';
 
 suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
     let envManagers: PythonEnvironmentManagers;
@@ -76,9 +76,7 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         projectsByUri = new Map();
         exactManagerSettings = new Map();
         routingRegistry = new InlineScriptRoutingRegistry();
-        projectManager
-            .setup((pm) => pm.get(typeMoq.It.isAny()))
-            .returns((uri) => projectsByUri.get(uri.toString()));
+        projectManager.setup((pm) => pm.get(typeMoq.It.isAny())).returns((uri) => projectsByUri.get(uri.toString()));
 
         envManagers = new PythonEnvironmentManagers(projectManager.object, routingRegistry);
         sinon.stub(settingHelpers, 'getDefaultEnvManagerSetting').callsFake(() => defaultManagerId);
@@ -128,7 +126,11 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         sinon.stub(envManagers, 'getPackageManager').returns(packageManager.object);
     }
 
-    function markInlineScript(uri: Uri, associated: boolean = true, metadata: InlineScriptMetadata = INLINE_METADATA): void {
+    function markInlineScript(
+        uri: Uri,
+        associated: boolean = true,
+        metadata: InlineScriptMetadata = INLINE_METADATA,
+    ): void {
         routingRegistry.setMetadata(uri, metadata);
         routingRegistry.setValidatedAssociation(uri, associated);
     }
@@ -315,7 +317,11 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const scope = Uri.file('/workspace/script.py');
         const project = { name: 'script.py', uri: scope };
         projectsByUri.set(scope.toString(), project);
-        const managerId = registerManager(async () => undefined, async () => undefined, 'venv');
+        const managerId = registerManager(
+            async () => undefined,
+            async () => undefined,
+            'venv',
+        );
         const first = { ...makeEnv('first'), envId: { id: 'first', managerId } };
         const second = { ...makeEnv('second'), envId: { id: 'second', managerId } };
         stubPackageManager();
@@ -342,7 +348,10 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         await olderSelection;
 
         assert.strictEqual(envManagers.getLastKnownEnvironment(scope), second);
-        assert.deepStrictEqual(events.map((event) => event.new), [second]);
+        assert.deepStrictEqual(
+            events.map((event) => event.new),
+            [second],
+        );
     });
 
     test('does not let an older non-inline selection install an override after a newer inline selection', async () => {
@@ -363,7 +372,11 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         let selectedEnvironment: PythonEnvironment;
         const selectedId = registerManager(async () => selectedEnvironment, selectedSet, 'venv');
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         selectedEnvironment = {
             ...makeEnv('selected'),
             envId: { id: 'selected', managerId: selectedId },
@@ -403,7 +416,11 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
             releaseOlderBatch = resolve;
         });
         let selectedEnvironment: PythonEnvironment;
-        const selectedId = registerManager(async () => selectedEnvironment, async () => undefined, 'venv');
+        const selectedId = registerManager(
+            async () => selectedEnvironment,
+            async () => undefined,
+            'venv',
+        );
         const inlineSet = sinon.stub().callsFake(async () => {
             signalOlderBatch!();
             await olderBatchGate;
@@ -442,8 +459,16 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         projectsByUri.set(firstScript.toString(), project);
         projectsByUri.set(secondScript.toString(), project);
         let selectedEnvironment: PythonEnvironment;
-        const selectedId = registerManager(async () => selectedEnvironment, async () => undefined, 'venv');
-        registerManager(async () => undefined, async () => undefined, 'inline-script');
+        const selectedId = registerManager(
+            async () => selectedEnvironment,
+            async () => undefined,
+            'venv',
+        );
+        registerManager(
+            async () => undefined,
+            async () => undefined,
+            'inline-script',
+        );
         selectedEnvironment = { ...makeEnv('selected'), envId: { id: 'selected', managerId: selectedId } };
         markInlineScript(firstScript);
         markInlineScript(secondScript);
@@ -486,7 +511,11 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
 
     test('publishes inline environments with the same ID at different paths', async () => {
         const scope = Uri.file('/workspace/script.py');
-        const managerId = registerManager(async () => undefined, async () => undefined, 'inline-script');
+        const managerId = registerManager(
+            async () => undefined,
+            async () => undefined,
+            'inline-script',
+        );
         const first = {
             ...makeEnv('duplicate'),
             envId: { id: 'duplicate', managerId },
@@ -505,12 +534,19 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         await envManagers.setEnvironment(scope, second, false);
 
         assert.strictEqual(envManagers.getLastKnownEnvironment(scope), second);
-        assert.deepStrictEqual(events.map((event) => event.new), [first, second]);
+        assert.deepStrictEqual(
+            events.map((event) => event.new),
+            [first, second],
+        );
     });
 
     test('publishes same-path inline rebuilds but ignores generated-ID-only changes', async () => {
         const scope = Uri.file('/workspace/script.py');
-        const managerId = registerManager(async () => undefined, async () => undefined, 'inline-script');
+        const managerId = registerManager(
+            async () => undefined,
+            async () => undefined,
+            'inline-script',
+        );
         const environmentPath = Uri.file('/env/inline/python');
         const first = {
             ...makeEnv('first'),
@@ -536,7 +572,10 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         await envManagers.setEnvironment(scope, rebuilt, false);
 
         assert.strictEqual(envManagers.getLastKnownEnvironment(scope), rebuilt);
-        assert.deepStrictEqual(events.map((event) => event.new), [first, rebuilt]);
+        assert.deepStrictEqual(
+            events.map((event) => event.new),
+            [first, rebuilt],
+        );
     });
 
     test('publishes completed manager groups before a later group rejects', async () => {
@@ -568,13 +607,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
 
         assert.strictEqual(envManagers.getLastKnownEnvironment(firstScope), undefined);
         assert.strictEqual(envManagers.getLastKnownEnvironment(secondScope), secondEnvironment);
-        assert.deepStrictEqual(events, [{ uri: firstScope, old: firstEnvironment, new: undefined }]);
+        assert.deepStrictEqual(events, [{ uri: firstScope, old: firstEnvironment, new: undefined, reason: 'cleared' }]);
     });
 
     test('tracks inline-script selections independently for scripts in the same project', async () => {
         const firstUri = Uri.file('/workspace/first.py');
         const secondUri = Uri.file('/workspace/second.py');
-        const managerId = registerManager(async () => undefined, async () => undefined, 'inline-script');
+        const managerId = registerManager(
+            async () => undefined,
+            async () => undefined,
+            'inline-script',
+        );
         const first = { ...makeEnv('first'), envId: { id: 'first', managerId } };
         const second = { ...makeEnv('second'), envId: { id: 'second', managerId } };
         markInlineScript(firstUri);
@@ -590,8 +633,16 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
     test('does not route inline metadata without an associated environment', () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
-        const defaultId = registerManager(async () => makeEnv('default'), async () => undefined, 'venv');
-        registerManager(async () => makeEnv('inline'), async () => undefined, 'inline-script');
+        const defaultId = registerManager(
+            async () => makeEnv('default'),
+            async () => undefined,
+            'venv',
+        );
+        registerManager(
+            async () => makeEnv('inline'),
+            async () => undefined,
+            'inline-script',
+        );
         defaultManagerId = defaultId;
         routingRegistry.setMetadata(script, INLINE_METADATA);
 
@@ -601,8 +652,16 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
     test('does not route an associated inline environment without known metadata', () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
-        const defaultId = registerManager(async () => makeEnv('default'), async () => undefined, 'venv');
-        registerManager(async () => makeEnv('inline'), async () => undefined, 'inline-script');
+        const defaultId = registerManager(
+            async () => makeEnv('default'),
+            async () => undefined,
+            'venv',
+        );
+        registerManager(
+            async () => makeEnv('inline'),
+            async () => undefined,
+            'inline-script',
+        );
         defaultManagerId = defaultId;
         routingRegistry.setValidatedAssociation(script, true);
 
@@ -614,8 +673,16 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const shouldRouteSpy = sinon.spy(InlineScriptRoutingRegistry.prototype, 'shouldRoute');
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
-        const defaultId = registerManager(async () => makeEnv('default'), async () => undefined, 'venv');
-        registerManager(async () => makeEnv('inline'), async () => undefined, 'inline-script');
+        const defaultId = registerManager(
+            async () => makeEnv('default'),
+            async () => undefined,
+            'venv',
+        );
+        registerManager(
+            async () => makeEnv('inline'),
+            async () => undefined,
+            'inline-script',
+        );
         defaultManagerId = defaultId;
         routingRegistry.setMetadata(script, INLINE_METADATA);
         routingRegistry.setValidatedAssociation(script, true);
@@ -629,9 +696,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const shouldRouteSpy = sinon.spy(InlineScriptRoutingRegistry.prototype, 'shouldRoute');
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
-        const defaultId = registerManager(async () => makeEnv('default'), async () => undefined, 'venv');
+        const defaultId = registerManager(
+            async () => makeEnv('default'),
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = defaultId;
 
@@ -646,9 +721,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
     test('routes an active inline-script selection before the containing project default', async () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
-        const defaultId = registerManager(async () => makeEnv('default'), async () => undefined, 'venv');
+        const defaultId = registerManager(
+            async () => makeEnv('default'),
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = defaultId;
         markInlineScript(script);
@@ -662,9 +745,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
     test('lets an exact script project setting override an active inline selection', async () => {
         const script = Uri.file('/workspace/script.py');
         projectsByUri.set(script.toString(), { name: 'script.py', uri: script });
-        const selectedId = registerManager(async () => makeEnv('selected'), async () => undefined, 'venv');
+        const selectedId = registerManager(
+            async () => makeEnv('selected'),
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = selectedId;
         markInlineScript(script);
@@ -678,9 +769,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
     test('uses a managed exact project as fallback without blocking validated inline routing', async () => {
         const script = Uri.file('/workspace/script.py');
         projectsByUri.set(script.toString(), { name: 'script.py', uri: script });
-        const selectedId = registerManager(async () => makeEnv('selected'), async () => undefined, 'venv');
+        const selectedId = registerManager(
+            async () => makeEnv('selected'),
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = selectedId;
         exactManagerSettings.set(script.toString(), selectedId);
@@ -703,9 +802,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
         let selectedEnvironment: PythonEnvironment;
-        const selectedId = registerManager(async () => selectedEnvironment, async () => undefined, 'venv');
+        const selectedId = registerManager(
+            async () => selectedEnvironment,
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         selectedEnvironment = { ...makeEnv('selected'), envId: { id: 'selected', managerId: selectedId } };
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = selectedId;
@@ -721,9 +828,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
         let selectedEnvironment: PythonEnvironment;
-        const selectedId = registerManager(async () => selectedEnvironment, async () => undefined, 'venv');
+        const selectedId = registerManager(
+            async () => selectedEnvironment,
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         selectedEnvironment = { ...makeEnv('selected'), envId: { id: 'selected', managerId: selectedId } };
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = selectedId;
@@ -748,9 +863,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
         let selectedEnvironment: PythonEnvironment;
-        const selectedId = registerManager(async () => selectedEnvironment, async () => undefined, 'venv');
+        const selectedId = registerManager(
+            async () => selectedEnvironment,
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         selectedEnvironment = { ...makeEnv('selected'), envId: { id: 'selected', managerId: selectedId } };
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = selectedId;
@@ -796,6 +919,7 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
                 uri: script,
                 old: selectedEnvironment,
                 new: inlineEnvironment,
+                reason: 'reroute',
             },
         ]);
     });
@@ -869,9 +993,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
         let selectedEnvironment: PythonEnvironment;
-        const selectedId = registerManager(async () => selectedEnvironment, async () => undefined, 'venv');
+        const selectedId = registerManager(
+            async () => selectedEnvironment,
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         selectedEnvironment = { ...makeEnv('selected'), envId: { id: 'selected', managerId: selectedId } };
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = selectedId;
@@ -905,9 +1037,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
         const defaultEnvironment = makeEnv('default');
-        const defaultId = registerManager(async () => defaultEnvironment, async () => undefined, 'venv');
+        const defaultId = registerManager(
+            async () => defaultEnvironment,
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = defaultId;
         routingRegistry.setMetadata(script, INLINE_METADATA);
@@ -925,9 +1065,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const project = { name: 'project', uri: Uri.file('/workspace/project') };
         projectsByUri.set(script.toString(), project);
         const defaultEnvironment = makeEnv('default');
-        const defaultId = registerManager(async () => defaultEnvironment, async () => undefined, 'venv');
+        const defaultId = registerManager(
+            async () => defaultEnvironment,
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = defaultId;
 
@@ -950,7 +1098,9 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
 
         assert.strictEqual(envManagers.getEnvironmentManager(script)?.id, inlineId);
         assert.strictEqual(envManagers.getLastKnownEnvironment(script), inlineEnvironment);
-        assert.deepStrictEqual(events, [{ uri: script, old: defaultEnvironment, new: inlineEnvironment }]);
+        assert.deepStrictEqual(events, [
+            { uri: script, old: defaultEnvironment, new: inlineEnvironment, reason: 'routeability' },
+        ]);
     });
 
     test('does not publish batch inline selections until each script becomes routeable', async () => {
@@ -960,9 +1110,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         projectsByUri.set(first.toString(), project);
         projectsByUri.set(second.toString(), project);
         const defaultEnvironment = makeEnv('default');
-        const defaultId = registerManager(async () => defaultEnvironment, async () => undefined, 'venv');
+        const defaultId = registerManager(
+            async () => defaultEnvironment,
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = defaultId;
 
@@ -986,7 +1144,9 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
 
         assert.strictEqual(envManagers.getLastKnownEnvironment(first), inlineEnvironment);
         assert.strictEqual(envManagers.getLastKnownEnvironment(second), defaultEnvironment);
-        assert.deepStrictEqual(events, [{ uri: first, old: defaultEnvironment, new: inlineEnvironment }]);
+        assert.deepStrictEqual(events, [
+            { uri: first, old: defaultEnvironment, new: inlineEnvironment, reason: 'routeability' },
+        ]);
     });
 
     test('falls back when inline-script metadata is invalidated after routing', async () => {
@@ -994,9 +1154,17 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         const project = { name: 'project', uri: Uri.file('/workspace/project') };
         projectsByUri.set(script.toString(), project);
         const defaultEnvironment = makeEnv('default');
-        const defaultId = registerManager(async () => defaultEnvironment, async () => undefined, 'venv');
+        const defaultId = registerManager(
+            async () => defaultEnvironment,
+            async () => undefined,
+            'venv',
+        );
         let inlineEnvironment: PythonEnvironment;
-        const inlineId = registerManager(async () => inlineEnvironment, async () => undefined, 'inline-script');
+        const inlineId = registerManager(
+            async () => inlineEnvironment,
+            async () => undefined,
+            'inline-script',
+        );
         inlineEnvironment = { ...makeEnv('inline'), envId: { id: 'inline', managerId: inlineId } };
         defaultManagerId = defaultId;
         await envManagers.refreshEnvironment(script);
@@ -1015,13 +1183,18 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
             uri: project.uri,
             old: inlineEnvironment,
             new: defaultEnvironment,
+            reason: 'routeability',
         });
     });
 
     test('ignores routeable inline state when the inline manager is not registered', () => {
         const script = Uri.file('/workspace/project/script.py');
         projectsByUri.set(script.toString(), { name: 'project', uri: Uri.file('/workspace/project') });
-        const defaultId = registerManager(async () => makeEnv('default'), async () => undefined, 'venv');
+        const defaultId = registerManager(
+            async () => makeEnv('default'),
+            async () => undefined,
+            'venv',
+        );
         defaultManagerId = defaultId;
         markInlineScript(script);
 
@@ -1048,9 +1221,7 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
             name: 'workspace',
             index: 0,
         };
-        projectManager
-            .setup((pm) => pm.create(typeMoq.It.isAny(), typeMoq.It.isAny()))
-            .returns(() => scriptProject);
+        projectManager.setup((pm) => pm.create(typeMoq.It.isAny(), typeMoq.It.isAny())).returns(() => scriptProject);
         projectManager
             .setup((pm) => pm.add(typeMoq.It.isAny(), typeMoq.It.isAny()))
             .returns(async (project) => {
@@ -1074,10 +1245,7 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
         await envManagers.setEnvironment(script, environment);
 
         sinon.assert.calledOnceWithExactly(registerProject, projectManager.object, scriptProject);
-        projectManager.verify(
-            (pm) => pm.add(scriptProject, { persistSettings: false }),
-            typeMoq.Times.once(),
-        );
+        projectManager.verify((pm) => pm.add(scriptProject, { persistSettings: false }), typeMoq.Times.once());
         assert.strictEqual(settings.callCount, 0);
         assert.deepStrictEqual(calls, ['register', 'add', 'set']);
     });
@@ -1100,9 +1268,7 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
             name: 'workspace',
             index: 0,
         };
-        projectManager
-            .setup((pm) => pm.create(typeMoq.It.isAny(), typeMoq.It.isAny()))
-            .returns(() => scriptProject);
+        projectManager.setup((pm) => pm.create(typeMoq.It.isAny(), typeMoq.It.isAny())).returns(() => scriptProject);
         projectManager
             .setup((pm) => pm.add(typeMoq.It.isAny(), typeMoq.It.isAny()))
             .returns(async (project) => {
@@ -1188,16 +1354,12 @@ suite('PythonEnvironmentManagers getLastKnownEnvironment', () => {
             },
         );
         projectManager.setup((pm) => pm.getProjects()).returns(() => [project]);
-        projectManager
-            .setup((pm) => pm.remove(typeMoq.It.isAny()))
-            .callback(() => calls.push('removeProject'));
-        sinon
-            .stub(settingHelpers, 'removeInlineScriptPythonProjectSettings')
-            .callsFake(async (projects) => {
-                calls.push('cleanupSettings');
-                assert.deepStrictEqual(projects, [project]);
-                return [project];
-            });
+        projectManager.setup((pm) => pm.remove(typeMoq.It.isAny())).callback(() => calls.push('removeProject'));
+        sinon.stub(settingHelpers, 'removeInlineScriptPythonProjectSettings').callsFake(async (projects) => {
+            calls.push('cleanupSettings');
+            assert.deepStrictEqual(projects, [project]);
+            return [project];
+        });
 
         await envManagers.clearInlineScriptCache();
 

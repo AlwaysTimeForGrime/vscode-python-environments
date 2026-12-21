@@ -15,7 +15,12 @@ import {
     WorkspaceConfiguration,
 } from 'vscode';
 import { PackageManager, PythonEnvironment } from '../../api';
-import { PYTHON_EXTENSION_ID, SYSTEM_MANAGER_ID, VENV_MANAGER_ID, DEFAULT_PACKAGE_MANAGER_ID } from '../../common/constants';
+import {
+    DEFAULT_PACKAGE_MANAGER_ID,
+    PYTHON_EXTENSION_ID,
+    SYSTEM_MANAGER_ID,
+    VENV_MANAGER_ID,
+} from '../../common/constants';
 import * as persistentState from '../../common/persistentState';
 import { createDeferred, Deferred } from '../../common/utils/deferred';
 import * as frameUtils from '../../common/utils/frameUtils';
@@ -25,10 +30,11 @@ import { PythonEnvironmentApiImpl } from '../../extensionApi';
 import { PythonEnvironmentManagers } from '../../features/envManagers';
 import { applyInitialEnvironmentSelection } from '../../features/interpreterSelection';
 import { PythonProjectManagerImpl } from '../../features/projectManager';
+import { BuiltInEnvironmentManager } from '../../managers/builtin/builtInEnvironmentManager';
 import { SYSTEM_WORKSPACE_KEY } from '../../managers/builtin/cache';
+import * as pim from '../../managers/builtin/pymanagerPythonInstaller';
 import { SysPythonManager } from '../../managers/builtin/sysPythonManager';
 import * as systemUtils from '../../managers/builtin/utils';
-import { BuiltInEnvironmentManager } from '../../managers/builtin/builtInEnvironmentManager';
 import { UvEnvironmentManager } from '../../managers/builtin/uvEnvironmentManager';
 import { VenvEnvironmentManager } from '../../managers/builtin/venvEnvironmentManager';
 import * as venvUtils from '../../managers/builtin/venvUtils';
@@ -176,7 +182,11 @@ suite('Python tools stateless startup selection', () => {
                     (workspaceSettings.get(`${section}.${key}`) ?? defaults.get(`${section}.${key}`) ?? fallback) as T,
                 inspect: <T>(key: string) => ({
                     key,
-                    globalValue: (key === 'defaultEnvManager' ? userDefaultManager : undefined) as T | undefined,
+                    globalValue: (key === 'defaultEnvManager'
+                        ? userDefaultManager
+                        : key === 'discovery.enabled'
+                          ? true
+                          : undefined) as T | undefined,
                     workspaceValue: workspaceSettings.get(`${section}.${key}`) as T | undefined,
                 }),
                 has: (key) => defaults.has(`${section}.${key}`) || workspaceSettings.has(`${section}.${key}`),
@@ -193,6 +203,7 @@ suite('Python tools stateless startup selection', () => {
         sinon.stub(windowApis, 'showErrorMessage').throws(new Error('Unexpected question'));
         sinon.stub(windowApis, 'showInformationMessage').throws(new Error('Unexpected question'));
         sinon.stub(systemUtils, 'refreshPythons').resolves([base]);
+        sinon.stub(pim, 'listPymanagerRuntimes').resolves(undefined);
         sinon
             .stub(venvUtils, 'findVirtualEnvironments')
             .callsFake(async () => ((await fs.pathExists(local.execInfo.run.executable)) ? [local] : []));

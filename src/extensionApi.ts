@@ -1,10 +1,38 @@
-import { Disposable, Event, EventEmitter, l10n, TaskExecution, Terminal, Uri } from 'vscode';
-import * as path from 'path';
-import type { CapabilityContext, EnvironmentManagerCapability, PackageManagerCapability, Support } from './capabilities';
-import { EnvironmentCapability, isKnownManagerCapability, PackageCapability } from './capabilities';
 import { explain as parsePep440Version } from '@renovatebot/pep440';
+import { createHash } from 'crypto';
+import * as path from 'path';
+import { Disposable, Event, EventEmitter, l10n, TaskExecution, Terminal, Uri } from 'vscode';
+import type {
+    CapabilityContext,
+    EnvironmentManagerCapability,
+    PackageManagerCapability,
+    Support,
+} from './capabilities';
+import { EnvironmentCapability, isKnownManagerCapability, PackageCapability } from './capabilities';
+import { INLINE_SCRIPT_MANAGER_ID } from './common/constants';
+import { traceError, traceInfo } from './common/logging';
+import { pickEnvironmentManager } from './common/pickers/managers';
 import { EventNames } from './common/telemetry/constants';
 import { sendTelemetryEvent } from './common/telemetry/sender';
+import { timeout } from './common/utils/asyncUtils';
+import { createDeferred } from './common/utils/deferred';
+import { checkUri, normalizePath } from './common/utils/pathUtils';
+import { handlePythonPath } from './common/utils/pythonPath';
+import { waitForAllEnvManagers, waitForEnvManager, waitForEnvManagerId } from './features/common/managerReady';
+import type { ProjectCreators } from './features/creators/projectCreators';
+import { isDiscoveryConsented } from './features/discoveryConsent';
+import type { EnvironmentManagers } from './features/envManagers';
+import { EnvVarManager } from './features/execution/envVariableManager';
+import { runAsTask } from './features/execution/runAsTask';
+import { runInBackground } from './features/execution/runInBackground';
+import type { PythonProjectManager } from './features/projectManager';
+import { runInTerminal } from './features/terminal/runInTerminal';
+import { TerminalManager } from './features/terminal/terminalManager';
+import { PythonToolsApiImpl } from './internal/pythonTools';
+import type { PythonToolsApi } from './internal/pythonToolsApi';
+import { PythonEnvironmentImpl, PythonPackageImpl } from './managers/common/models';
+import type { InternalEnvironmentManager, InternalPackageManager } from './managers/common/registeredManagers';
+import { PackageVersionLookupNotSupportedError } from './publicErrors';
 import type {
     CreateEnvironmentOptions,
     CreateEnvironmentScope,
@@ -40,27 +68,6 @@ import type {
     ResolveEnvironmentContext,
     SetEnvironmentScope,
 } from './types';
-import { PackageVersionLookupNotSupportedError } from './publicErrors';
-import { INLINE_SCRIPT_MANAGER_ID } from './common/constants';
-import { traceError, traceInfo } from './common/logging';
-import { pickEnvironmentManager } from './common/pickers/managers';
-import { timeout } from './common/utils/asyncUtils';
-import { createDeferred } from './common/utils/deferred';
-import { checkUri, normalizePath } from './common/utils/pathUtils';
-import { handlePythonPath } from './common/utils/pythonPath';
-import type { EnvironmentManagers } from './features/envManagers';
-import type { ProjectCreators } from './features/creators/projectCreators';
-import type { PythonProjectManager } from './features/projectManager';
-import type { InternalEnvironmentManager, InternalPackageManager } from './managers/common/registeredManagers';
-import { PythonEnvironmentImpl, PythonPackageImpl } from './managers/common/models';
-import { waitForAllEnvManagers, waitForEnvManager, waitForEnvManagerId } from './features/common/managerReady';
-import { EnvVarManager } from './features/execution/envVariableManager';
-import { runAsTask } from './features/execution/runAsTask';
-import { runInBackground } from './features/execution/runInBackground';
-import { runInTerminal } from './features/terminal/runInTerminal';
-import { TerminalManager } from './features/terminal/terminalManager';
-import { PythonToolsApiImpl } from './internal/pythonTools';
-import type { PythonToolsApi } from './internal/pythonToolsApi';
 
 // Maximum time getEnvironment will block before serving the last-known environment while a
 // slow initial resolution/refresh continues in the background. Keeps consumers (e.g. Pylance's
@@ -209,16 +216,22 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         capability: PackageManagerCapability,
         project?: PythonProject,
     ): Promise<Support> {
-        const registeredProject = project && this.projectManager.getProjects().find(
-            ({ uri }) => uri.scheme === project.uri.scheme && (
-                uri.scheme === 'file'
-                    ? normalizePath(path.resolve(uri.fsPath)) === normalizePath(path.resolve(project.uri.fsPath))
-                    : uri.toString() === project.uri.toString()
-            ),
-        );
-        let manager = !project || registeredProject
-            ? this.envManagers.getPackageManager(registeredProject?.uri ?? environment)
-            : undefined;
+        const registeredProject =
+            project &&
+            this.projectManager
+                .getProjects()
+                .find(
+                    ({ uri }) =>
+                        uri.scheme === project.uri.scheme &&
+                        (uri.scheme === 'file'
+                            ? normalizePath(path.resolve(uri.fsPath)) ===
+                              normalizePath(path.resolve(project.uri.fsPath))
+                            : uri.toString() === project.uri.toString()),
+                );
+        let manager =
+            !project || registeredProject
+                ? this.envManagers.getPackageManager(registeredProject?.uri ?? environment)
+                : undefined;
         // A project-aware root is not a usable substitute for a missing scoped instance.
         if (manager?.createForProject && !manager.project) {
             manager = undefined;
@@ -240,14 +253,16 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
                 outcome = 'unavailable';
                 return {
                     supported: false,
-                    reason: query.kind === 'environment'
-                        ? l10n.t('Environment manager {0} is unavailable.', query.managerId)
-                        : l10n.t('No package manager is available for the environment and project context.'),
+                    reason:
+                        query.kind === 'environment'
+                            ? l10n.t('Environment manager {0} is unavailable.', query.managerId)
+                            : l10n.t('No package manager is available for the environment and project context.'),
                 };
             }
-            const support = query.kind === 'environment'
-                ? await query.manager.getCapability(query.capability, query.context)
-                : await query.manager.getCapability(query.capability, query.context);
+            const support =
+                query.kind === 'environment'
+                    ? await query.manager.getCapability(query.capability, query.context)
+                    : await query.manager.getCapability(query.capability, query.context);
             outcome = support.supported ? 'supported' : 'unsupported';
             isLegacy = support.isLegacy === true;
             return support;
@@ -282,13 +297,10 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
                     ? query.manager.getVersion(query.context.environment)
                     : query.manager.getVersion(),
                 new Promise<never>((_, reject) => {
-                    versionTimer = setTimeout(
-                        () => reject(new Error('Manager version lookup timed out.')),
-                        timeoutMs,
-                    );
+                    versionTimer = setTimeout(() => reject(new Error('Manager version lookup timed out.')), timeoutMs);
                 }),
             ]);
-            return version ? parsePep440Version(version.public)?.public ?? 'unknown' : 'unknown';
+            return version ? (parsePep440Version(version.public)?.public ?? 'unknown') : 'unknown';
         } catch (error) {
             traceError(`Failed to retrieve manager version for capability telemetry: ${query.manager.id}`, error);
             return 'unknown';
@@ -304,10 +316,19 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         if (!mgr) {
             throw new Error('Environment manager not found');
         }
-        const randomStr = Math.random().toString(36).substring(2);
+        // Deterministic identity: the same interpreter resolved via the fast path,
+        // slow path, or any later get() must produce the same envId.id, otherwise
+        // consumers see identity churn for an unchanged environment.
+        const identity = [
+            normalizePath(info.execInfo.run.executable),
+            JSON.stringify(info.execInfo.run.args ?? []),
+            info.version,
+            normalizePath(info.sysPrefix),
+        ].join('\u0000');
+        const digest = createHash('sha256').update(identity).digest('hex').slice(0, 12);
         const envId: PythonEnvironmentId = {
             managerId: mgr.id,
-            id: `${info.name}-${randomStr}`,
+            id: `${info.name}-${digest}`,
         };
         return new PythonEnvironmentImpl(envId, info);
     }
@@ -322,8 +343,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
             if (!manager) {
                 throw new Error('No environment manager found');
             }
-            void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.Create, { scope })
-                .catch(logCapabilityQueryError);
+            void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.Create, { scope }).catch(
+                logCapabilityQueryError,
+            );
             if (!manager.supportsCreate) {
                 throw new Error(`Environment manager does not support creating environments: ${manager.id}`);
             }
@@ -354,8 +376,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
                 throw new Error('No environment manager found');
             }
 
-            void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.Create, { scope })
-                .catch(logCapabilityQueryError);
+            void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.Create, { scope }).catch(
+                logCapabilityQueryError,
+            );
             const result = await manager.create(scope, options);
             return result;
         }
@@ -366,20 +389,34 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         if (!manager) {
             return Promise.reject(new Error('No environment manager found'));
         }
-        void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.Remove, { environment })
-            .catch(logCapabilityQueryError);
+        void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.Remove, { environment }).catch(
+            logCapabilityQueryError,
+        );
         return manager.remove(environment, options);
     }
     async refreshEnvironments(scope: RefreshEnvironmentsScope): Promise<void> {
         const currentScope = checkUri(scope) as RefreshEnvironmentsScope;
 
+        // Refreshing environments triggers manager discovery; gate it on the
+        // same consent that gates automatic discovery.
+        const consentScope = currentScope instanceof Uri ? currentScope : undefined;
+        if (!isDiscoveryConsented(consentScope)) {
+            traceInfo(
+                `[refreshEnvironments] Discovery consent not granted for scope ${consentScope?.fsPath ?? 'global'}; skipping`,
+            );
+            return;
+        }
+
         if (currentScope === undefined) {
             await waitForAllEnvManagers();
-            await Promise.all(this.envManagers.managers.map((manager) => {
-                void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.List, { scope: currentScope })
-                    .catch(logCapabilityQueryError);
-                return manager.refresh(currentScope);
-            }));
+            await Promise.all(
+                this.envManagers.managers.map((manager) => {
+                    void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.List, {
+                        scope: currentScope,
+                    }).catch(logCapabilityQueryError);
+                    return manager.refresh(currentScope);
+                }),
+            );
             return Promise.resolve();
         }
 
@@ -388,8 +425,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         if (!manager) {
             return Promise.reject(new Error(`No environment manager found for: ${currentScope.fsPath}`));
         }
-        void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.List, { scope: currentScope })
-            .catch(logCapabilityQueryError);
+        void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.List, {
+            scope: currentScope,
+        }).catch(logCapabilityQueryError);
         return manager.refresh(currentScope);
     }
     async getEnvironments(scope: GetEnvironmentsScope): Promise<PythonEnvironment[]> {
@@ -397,8 +435,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         if (currentScope === 'all' || currentScope === 'global') {
             await waitForAllEnvManagers();
             const promises = this.envManagers.managers.map((manager) => {
-                void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.List, { scope: currentScope })
-                    .catch(logCapabilityQueryError);
+                void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.List, {
+                    scope: currentScope,
+                }).catch(logCapabilityQueryError);
                 return manager.getEnvironments(currentScope);
             });
             const items = await Promise.all(promises);
@@ -411,8 +450,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
             return [];
         }
 
-        void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.List, { scope: currentScope })
-            .catch(logCapabilityQueryError);
+        void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.List, {
+            scope: currentScope,
+        }).catch(logCapabilityQueryError);
         const items = await manager.getEnvironments(currentScope);
         return items;
     }
@@ -431,8 +471,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
                 }
             }
             for (const [manager, scopes] of scopesByManager) {
-                void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.SetSelected, { scope: scopes })
-                    .catch(logCapabilityQueryError);
+                void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.SetSelected, {
+                    scope: scopes,
+                }).catch(logCapabilityQueryError);
             }
         } else {
             const manager = this.envManagers.getEnvironmentManager(
@@ -459,8 +500,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
             await waitForEnvManager(currentScope ? [currentScope] : undefined);
             const manager = this.envManagers.getEnvironmentManager(currentScope);
             if (manager) {
-                void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.GetSelected, { scope: currentScope })
-                    .catch(logCapabilityQueryError);
+                void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.GetSelected, {
+                    scope: currentScope,
+                }).catch(logCapabilityQueryError);
             }
             return this.envManagers.getEnvironment(currentScope);
         })();
@@ -498,8 +540,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         });
 
         for (const manager of new Set([...projectEnvManagers, ...this.envManagers.managers])) {
-            void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.Resolve)
-                .catch(logCapabilityQueryError);
+            void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.Resolve).catch(
+                logCapabilityQueryError,
+            );
         }
         return await handlePythonPath(context, this.envManagers.managers, projectEnvManagers);
     }
@@ -523,7 +566,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
             [PackageCapability.Install, interactive && options.upgrade],
         ] as const) {
             if (requested) {
-                void this.getPackageManagerCapability(context, capability, manager.project).catch(logCapabilityQueryError);
+                void this.getPackageManagerCapability(context, capability, manager.project).catch(
+                    logCapabilityQueryError,
+                );
             }
         }
         return manager.manage(context, options);
@@ -534,8 +579,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         if (!manager) {
             return Promise.reject(new Error('No package manager found'));
         }
-        void this.getPackageManagerCapability(context, PackageCapability.List, manager.project)
-            .catch(logCapabilityQueryError);
+        void this.getPackageManagerCapability(context, PackageCapability.List, manager.project).catch(
+            logCapabilityQueryError,
+        );
         return manager.refresh(context);
     }
     async getPackages(context: PythonEnvironment, options?: GetPackagesOptions): Promise<Package[] | undefined> {
@@ -544,8 +590,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         if (!manager) {
             return Promise.resolve(undefined);
         }
-        void this.getPackageManagerCapability(context, PackageCapability.List, manager.project)
-            .catch(logCapabilityQueryError);
+        void this.getPackageManagerCapability(context, PackageCapability.List, manager.project).catch(
+            logCapabilityQueryError,
+        );
         return manager.getPackages(context, options);
     }
     getPackageAvailableVersions(
@@ -573,8 +620,9 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
             }
             return undefined;
         }
-        void this.getPackageManagerCapability(context, PackageCapability.FetchAvailableVersions, manager.project)
-            .catch(logCapabilityQueryError);
+        void this.getPackageManagerCapability(context, PackageCapability.FetchAvailableVersions, manager.project).catch(
+            logCapabilityQueryError,
+        );
         return manager.getPackageAvailableVersions(context, packageName, options);
     }
     onDidChangePackages: Event<DidChangePackagesEventArgs> = this._onDidChangePackages.event;

@@ -5,17 +5,19 @@ import {
     EnvironmentManager,
     PackageManagementOptions,
     PythonEnvironment,
+    PythonEnvironmentInfo,
     PythonProject,
 } from '../api';
 import { EnvironmentCapability, PackageCapability } from '../capabilities';
+import { INLINE_SCRIPT_MANAGER_ID, VENV_MANAGER_ID } from '../common/constants';
 import * as logging from '../common/logging';
-import { createDeferred } from '../common/utils/deferred';
 import { EventNames } from '../common/telemetry/constants';
 import * as telemetry from '../common/telemetry/sender';
-import * as managerReady from '../features/common/managerReady';
+import { createDeferred } from '../common/utils/deferred';
 import { PythonEnvironmentApiImpl } from '../extensionApi';
+import * as managerReady from '../features/common/managerReady';
+import * as discoveryConsent from '../features/discoveryConsent';
 import type { PythonProjectManager } from '../features/projectManager';
-import { VENV_MANAGER_ID, INLINE_SCRIPT_MANAGER_ID } from '../common/constants';
 import { InternalEnvironmentManager, InternalPackageManager } from '../managers/common/registeredManagers';
 import { createMockPythonEnvironment } from './mocks/pythonEnvironment';
 
@@ -35,7 +37,9 @@ suite('PythonEnvironmentApiImpl - onDidChangePythonProjects', () => {
         } as unknown as ApiArgs[0];
         const mockProjectCreators = {} as unknown as ApiArgs[2];
         const mockTerminalManager = {} as unknown as ApiArgs[3];
-        const mockEnvVarManager = { onDidChangeEnvironmentVariables: new EventEmitter().event } as unknown as ApiArgs[4];
+        const mockEnvVarManager = {
+            onDidChangeEnvironmentVariables: new EventEmitter().event,
+        } as unknown as ApiArgs[4];
         const environmentManagerRegistration = createDeferred<void>();
 
         const api = new PythonEnvironmentApiImpl(
@@ -62,7 +66,10 @@ suite('PythonEnvironmentApiImpl - onDidChangePythonProjects', () => {
 
         assert.ok(firedEventPayload, 'Event should have fired');
         assert.strictEqual((firedEventPayload as { added: PythonProject[] }).added.length, 1);
-        assert.strictEqual((firedEventPayload as { added: PythonProject[] }).added[0].uri.fsPath, newProject.uri.fsPath);
+        assert.strictEqual(
+            (firedEventPayload as { added: PythonProject[] }).added[0].uri.fsPath,
+            newProject.uri.fsPath,
+        );
         assert.strictEqual((firedEventPayload as { removed: PythonProject[] }).removed.length, 0);
 
         firedEventPayload = null;
@@ -128,7 +135,9 @@ suite('PythonEnvironmentApiImpl - getEnvironment timeout fallback', () => {
         } as unknown as ApiArgs[0];
         const mockProjectCreators = {} as unknown as ApiArgs[2];
         const mockTerminalManager = {} as unknown as ApiArgs[3];
-        const mockEnvVarManager = { onDidChangeEnvironmentVariables: new EventEmitter().event } as unknown as ApiArgs[4];
+        const mockEnvVarManager = {
+            onDidChangeEnvironmentVariables: new EventEmitter().event,
+        } as unknown as ApiArgs[4];
 
         const api = new PythonEnvironmentApiImpl(
             mockEnvManagers,
@@ -270,215 +279,312 @@ suite('PythonEnvironmentApiImpl - package resolution', () => {
         assert.ok(manage.calledOnceWithExactly(environment, { install: ['example'] }));
         assert.ok(waitForEnvManagerId.calledOnceWithExactly(['environment-manager']));
     });
-
 });
 
 suite('PythonEnvironmentApiImpl - operational capability mapping', () => {
-        const scope = Uri.file(process.cwd());
-        const project: PythonProject = { name: 'project', uri: scope };
-        const environment = createMockPythonEnvironment({ envPath: process.cwd(), managerId: 'test:environment' });
-        let api: PythonEnvironmentApiImpl;
-        let environmentManager: InternalEnvironmentManager;
-        let packageManager: InternalPackageManager;
-        let environmentProbe: sinon.SinonStub;
-        let packageProbe: sinon.SinonStub;
-        let getEnvironmentManager: sinon.SinonStub;
-        let getPackageManager: sinon.SinonStub;
-        let getSelected: sinon.SinonStub;
-        let setSelected: sinon.SinonStub;
-        let sendTelemetry: sinon.SinonStub;
-        let disposables: { dispose(): void }[];
+    const scope = Uri.file(process.cwd());
+    const project: PythonProject = { name: 'project', uri: scope };
+    const environment = createMockPythonEnvironment({ envPath: process.cwd(), managerId: 'test:environment' });
+    let api: PythonEnvironmentApiImpl;
+    let environmentManager: InternalEnvironmentManager;
+    let packageManager: InternalPackageManager;
+    let environmentProbe: sinon.SinonStub;
+    let packageProbe: sinon.SinonStub;
+    let getEnvironmentManager: sinon.SinonStub;
+    let getPackageManager: sinon.SinonStub;
+    let getSelected: sinon.SinonStub;
+    let setSelected: sinon.SinonStub;
+    let sendTelemetry: sinon.SinonStub;
+    let disposables: { dispose(): void }[];
 
-        setup(() => {
-            sendTelemetry = sinon.stub(telemetry, 'sendTelemetryEvent');
-            sinon.stub(managerReady, 'waitForEnvManager').resolves();
-            sinon.stub(managerReady, 'waitForEnvManagerId').resolves();
-            sinon.stub(managerReady, 'waitForAllEnvManagers').resolves();
-            const provider: EnvironmentManager = {
-                name: 'environment',
-                preferredPackageManagerId: 'test:packages',
-                create: sinon.stub().resolves(environment),
-                remove: sinon.stub().resolves(),
-                refresh: sinon.stub().resolves(),
-                getEnvironments: sinon.stub().resolves([environment]),
-                get: sinon.stub().resolves(environment),
-                set: sinon.stub().resolves(),
-                resolve: sinon.stub().resolves(environment),
-            };
-            environmentManager = new InternalEnvironmentManager('test:environment', provider);
-            packageManager = new InternalPackageManager('test:packages', {
+    setup(() => {
+        sendTelemetry = sinon.stub(telemetry, 'sendTelemetryEvent');
+        sinon.stub(discoveryConsent, 'isDiscoveryConsented').returns(true);
+        sinon.stub(managerReady, 'waitForEnvManager').resolves();
+        sinon.stub(managerReady, 'waitForEnvManagerId').resolves();
+        sinon.stub(managerReady, 'waitForAllEnvManagers').resolves();
+        const provider: EnvironmentManager = {
+            name: 'environment',
+            preferredPackageManagerId: 'test:packages',
+            create: sinon.stub().resolves(environment),
+            remove: sinon.stub().resolves(),
+            refresh: sinon.stub().resolves(),
+            getEnvironments: sinon.stub().resolves([environment]),
+            get: sinon.stub().resolves(environment),
+            set: sinon.stub().resolves(),
+            resolve: sinon.stub().resolves(environment),
+        };
+        environmentManager = new InternalEnvironmentManager('test:environment', provider);
+        packageManager = new InternalPackageManager(
+            'test:packages',
+            {
                 name: 'packages',
                 manage: sinon.stub().resolves(),
                 refresh: sinon.stub().resolves(),
                 getPackages: sinon.stub().resolves([]),
                 getPackageAvailableVersions: sinon.stub().resolves([]),
-            }, project);
-            environmentProbe = sinon.stub(environmentManager, 'getCapability').resolves({ supported: true });
-            packageProbe = sinon.stub(packageManager, 'getCapability').resolves({ supported: true });
-            getEnvironmentManager = sinon.stub().returns(environmentManager);
-            getPackageManager = sinon.stub().returns(packageManager);
-            getSelected = sinon.stub().resolves(environment);
-            setSelected = sinon.stub().resolves();
-            const projectChanges = new EventEmitter<void>();
-            const selectionChanges = new EventEmitter();
-            const packageChanges = new EventEmitter();
-            const variableChanges = new EventEmitter();
-            disposables = [projectChanges, selectionChanges, packageChanges, variableChanges];
-            type ApiArgs = ConstructorParameters<typeof PythonEnvironmentApiImpl>;
-            api = new PythonEnvironmentApiImpl(
-                {
-                    managers: [environmentManager],
-                    getEnvironmentManager,
-                    getPackageManager,
-                    getEnvironment: getSelected,
-                    setEnvironment: setSelected,
-                    onDidChangeActiveEnvironment: selectionChanges.event,
-                    onDidChangePackageProviderPackages: packageChanges.event,
-                } as unknown as ApiArgs[0],
-                {
-                    getProjects: () => [project],
-                    onDidChangeProjects: projectChanges.event,
-                } as unknown as ApiArgs[1],
-                {} as ApiArgs[2],
-                {} as ApiArgs[3],
-                { onDidChangeEnvironmentVariables: variableChanges.event } as unknown as ApiArgs[4],
-                disposables,
-            );
-        });
+            },
+            project,
+        );
+        environmentProbe = sinon.stub(environmentManager, 'getCapability').resolves({ supported: true });
+        packageProbe = sinon.stub(packageManager, 'getCapability').resolves({ supported: true });
+        getEnvironmentManager = sinon.stub().returns(environmentManager);
+        getPackageManager = sinon.stub().returns(packageManager);
+        getSelected = sinon.stub().resolves(environment);
+        setSelected = sinon.stub().resolves();
+        const projectChanges = new EventEmitter<void>();
+        const selectionChanges = new EventEmitter();
+        const packageChanges = new EventEmitter();
+        const variableChanges = new EventEmitter();
+        disposables = [projectChanges, selectionChanges, packageChanges, variableChanges];
+        type ApiArgs = ConstructorParameters<typeof PythonEnvironmentApiImpl>;
+        api = new PythonEnvironmentApiImpl(
+            {
+                managers: [environmentManager],
+                getEnvironmentManager,
+                getPackageManager,
+                getEnvironment: getSelected,
+                setEnvironment: setSelected,
+                onDidChangeActiveEnvironment: selectionChanges.event,
+                onDidChangePackageProviderPackages: packageChanges.event,
+            } as unknown as ApiArgs[0],
+            {
+                getProjects: () => [project],
+                onDidChangeProjects: projectChanges.event,
+            } as unknown as ApiArgs[1],
+            {} as ApiArgs[2],
+            {} as ApiArgs[3],
+            { onDidChangeEnvironmentVariables: variableChanges.event } as unknown as ApiArgs[4],
+            disposables,
+        );
+    });
 
-        teardown(() => {
-            disposables.forEach((disposable) => disposable.dispose());
-            sinon.restore();
-        });
+    teardown(() => {
+        disposables.forEach((disposable) => disposable.dispose());
+        sinon.restore();
+    });
 
-        test('maps environment operations to their capabilities before delegation', async () => {
-            const cases = [
-                {
-                    run: () => api.createEnvironment(scope, undefined),
-                    capability: EnvironmentCapability.Create,
-                    context: { scope },
-                    operation: 'create' as const,
-                },
-                {
-                    run: () => api.removeEnvironment(environment),
-                    capability: EnvironmentCapability.Remove,
-                    context: { environment },
-                    operation: 'remove' as const,
-                },
-                {
-                    run: () => api.refreshEnvironments(undefined),
-                    capability: EnvironmentCapability.List,
-                    context: { scope: undefined },
-                    operation: 'refresh' as const,
-                },
-                {
-                    run: () => api.getEnvironments('all'),
-                    capability: EnvironmentCapability.List,
-                    context: { scope: 'all' },
-                    operation: 'getEnvironments' as const,
-                },
-                {
-                    run: () => api.setEnvironment([scope], environment),
-                    capability: EnvironmentCapability.SetSelected,
-                    context: { scope: [scope], environment },
-                    operation: undefined,
-                },
-                {
-                    run: () => api.getEnvironment(scope),
-                    capability: EnvironmentCapability.GetSelected,
-                    context: { scope },
-                    operation: undefined,
-                },
-                {
-                    run: () => api.resolveEnvironment(scope),
-                    capability: EnvironmentCapability.Resolve,
-                    context: undefined,
-                    operation: 'resolve' as const,
-                },
-            ];
-            for (const { run, capability, context, operation } of cases) {
-                environmentProbe.resetHistory();
-                const delegate = operation ? sinon.spy(environmentManager, operation)
-                    : capability === EnvironmentCapability.SetSelected ? setSelected : getSelected;
-                await run();
-                assert.ok(environmentProbe.calledOnceWithExactly(capability, context), capability);
-                assert.ok(environmentProbe.calledBefore(delegate), capability);
-                if (operation) {
-                    delegate.restore();
-                }
+    test('maps environment operations to their capabilities before delegation', async () => {
+        const cases = [
+            {
+                run: () => api.createEnvironment(scope, undefined),
+                capability: EnvironmentCapability.Create,
+                context: { scope },
+                operation: 'create' as const,
+            },
+            {
+                run: () => api.removeEnvironment(environment),
+                capability: EnvironmentCapability.Remove,
+                context: { environment },
+                operation: 'remove' as const,
+            },
+            {
+                run: () => api.refreshEnvironments(undefined),
+                capability: EnvironmentCapability.List,
+                context: { scope: undefined },
+                operation: 'refresh' as const,
+            },
+            {
+                run: () => api.getEnvironments('all'),
+                capability: EnvironmentCapability.List,
+                context: { scope: 'all' },
+                operation: 'getEnvironments' as const,
+            },
+            {
+                run: () => api.setEnvironment([scope], environment),
+                capability: EnvironmentCapability.SetSelected,
+                context: { scope: [scope], environment },
+                operation: undefined,
+            },
+            {
+                run: () => api.getEnvironment(scope),
+                capability: EnvironmentCapability.GetSelected,
+                context: { scope },
+                operation: undefined,
+            },
+            {
+                run: () => api.resolveEnvironment(scope),
+                capability: EnvironmentCapability.Resolve,
+                context: undefined,
+                operation: 'resolve' as const,
+            },
+        ];
+        for (const { run, capability, context, operation } of cases) {
+            environmentProbe.resetHistory();
+            const delegate = operation
+                ? sinon.spy(environmentManager, operation)
+                : capability === EnvironmentCapability.SetSelected
+                  ? setSelected
+                  : getSelected;
+            await run();
+            assert.ok(environmentProbe.calledOnceWithExactly(capability, context), capability);
+            assert.ok(environmentProbe.calledBefore(delegate), capability);
+            if (operation) {
+                delegate.restore();
             }
-            assert.ok(getEnvironmentManager.calledWithExactly(environment));
-            await new Promise<void>(setImmediate);
-            assert.deepStrictEqual(
-                sendTelemetry.withArgs(EventNames.MANAGER_CAPABILITY_QUERY).getCalls().map((call) => call.args[2]),
-                cases.map(({ capability }) => ({
-                    managerId: environmentManager.id,
-                    managerKind: 'environment',
-                    managerVersion: 'unknown',
-                    capability,
-                    outcome: 'supported',
-                    isLegacy: false,
-                })),
-            );
-        });
+        }
+        assert.ok(getEnvironmentManager.calledWithExactly(environment));
+        await new Promise<void>(setImmediate);
+        assert.deepStrictEqual(
+            sendTelemetry
+                .withArgs(EventNames.MANAGER_CAPABILITY_QUERY)
+                .getCalls()
+                .map((call) => call.args[2]),
+            cases.map(({ capability }) => ({
+                managerId: environmentManager.id,
+                managerKind: 'environment',
+                managerVersion: 'unknown',
+                capability,
+                outcome: 'supported',
+                isLegacy: false,
+            })),
+        );
+    });
 
-        test('maps package reads and requested mutations on the existing project-bound manager', async () => {
-            await api.refreshPackages(environment);
-            await api.getPackages(environment);
-            await api.getPackageAvailableVersions(environment, 'example');
-            assert.deepStrictEqual(packageProbe.getCalls().map((call) => call.args), [
+    test('refreshEnvironments is a no-op when discovery consent is not granted', async () => {
+        (discoveryConsent.isDiscoveryConsented as sinon.SinonStub).returns(false);
+        const refreshSpy = sinon.spy(environmentManager, 'refresh');
+
+        await api.refreshEnvironments(undefined);
+
+        assert.ok(refreshSpy.notCalled);
+    });
+
+    test('maps package reads and requested mutations on the existing project-bound manager', async () => {
+        await api.refreshPackages(environment);
+        await api.getPackages(environment);
+        await api.getPackageAvailableVersions(environment, 'example');
+        assert.deepStrictEqual(
+            packageProbe.getCalls().map((call) => call.args),
+            [
                 [PackageCapability.List, { environment, project }],
                 [PackageCapability.List, { environment, project }],
                 [PackageCapability.FetchAvailableVersions, { environment, project }],
-            ]);
+            ],
+        );
 
-            const cases: [PackageManagementOptions, string[]][] = [
-                [{ install: ['example'] }, [PackageCapability.Install]],
-                [{ install: ['example'], upgrade: true }, [PackageCapability.Upgrade]],
-                [{ uninstall: ['example'] }, [PackageCapability.Uninstall]],
-                [{ install: ['one'], uninstall: ['two'] }, [PackageCapability.Install, PackageCapability.Uninstall]],
-                [{ install: ['one'], uninstall: ['two'], upgrade: true }, [PackageCapability.Upgrade, PackageCapability.Uninstall]],
-                [{ install: [] }, [PackageCapability.Install, PackageCapability.Uninstall]],
-                [{ install: [], upgrade: true }, [PackageCapability.Upgrade, PackageCapability.Uninstall, PackageCapability.Install]],
-            ];
-            const manage = sinon.spy(packageManager, 'manage');
-            for (const [options, capabilities] of cases) {
-                packageProbe.resetHistory();
-                manage.resetHistory();
-                await api.managePackages(environment, options);
-                assert.deepStrictEqual(packageProbe.getCalls().map((call) => call.args), capabilities.map(
-                    (capability) => [capability, { environment, project }],
-                ));
-                assert.ok(packageProbe.calledBefore(manage));
-                assert.ok(manage.calledOnceWithExactly(environment, options));
-            }
-            assert.ok(getPackageManager.calledWithExactly(environment));
-            assert.ok(getPackageManager.calledWithExactly(project.uri));
-            await new Promise<void>(setImmediate);
-            assert.ok(sendTelemetry.calledWithExactly(
+        const cases: [PackageManagementOptions, string[]][] = [
+            [{ install: ['example'] }, [PackageCapability.Install]],
+            [{ install: ['example'], upgrade: true }, [PackageCapability.Upgrade]],
+            [{ uninstall: ['example'] }, [PackageCapability.Uninstall]],
+            [{ install: ['one'], uninstall: ['two'] }, [PackageCapability.Install, PackageCapability.Uninstall]],
+            [
+                { install: ['one'], uninstall: ['two'], upgrade: true },
+                [PackageCapability.Upgrade, PackageCapability.Uninstall],
+            ],
+            [{ install: [] }, [PackageCapability.Install, PackageCapability.Uninstall]],
+            [
+                { install: [], upgrade: true },
+                [PackageCapability.Upgrade, PackageCapability.Uninstall, PackageCapability.Install],
+            ],
+        ];
+        const manage = sinon.spy(packageManager, 'manage');
+        for (const [options, capabilities] of cases) {
+            packageProbe.resetHistory();
+            manage.resetHistory();
+            await api.managePackages(environment, options);
+            assert.deepStrictEqual(
+                packageProbe.getCalls().map((call) => call.args),
+                capabilities.map((capability) => [capability, { environment, project }]),
+            );
+            assert.ok(packageProbe.calledBefore(manage));
+            assert.ok(manage.calledOnceWithExactly(environment, options));
+        }
+        assert.ok(getPackageManager.calledWithExactly(environment));
+        assert.ok(getPackageManager.calledWithExactly(project.uri));
+        await new Promise<void>(setImmediate);
+        assert.ok(
+            sendTelemetry.calledWithExactly(
                 EventNames.MANAGER_CAPABILITY_QUERY,
                 undefined,
-                sinon.match({ managerId: packageManager.id, managerKind: 'package', capability: PackageCapability.Install }),
-            ));
-        });
+                sinon.match({
+                    managerId: packageManager.id,
+                    managerKind: 'package',
+                    capability: PackageCapability.Install,
+                }),
+            ),
+        );
+    });
 
-        test('capability probes cannot gate, delay, or replace operation results and errors', async () => {
-            const trace = sinon.stub(logging, 'traceError');
-            const pending = createDeferred<never>();
-            environmentProbe.returns(pending.promise);
-            packageProbe.resolves({ supported: false, reason: 'Not supported' });
-            assert.strictEqual(await api.getEnvironment(scope), environment);
-            assert.deepStrictEqual(await api.getPackages(environment), []);
+    test('capability probes cannot gate, delay, or replace operation results and errors', async () => {
+        const trace = sinon.stub(logging, 'traceError');
+        const pending = createDeferred<never>();
+        environmentProbe.returns(pending.promise);
+        packageProbe.resolves({ supported: false, reason: 'Not supported' });
+        assert.strictEqual(await api.getEnvironment(scope), environment);
+        assert.deepStrictEqual(await api.getPackages(environment), []);
 
-            const probeFailure = new Error('Probe failed');
-            environmentProbe.throws(probeFailure);
-            packageProbe.rejects(probeFailure);
-            assert.strictEqual(await api.getEnvironment(scope), environment);
-            assert.deepStrictEqual(await api.getPackages(environment), []);
-            assert.ok(trace.calledWith(sinon.match.string, probeFailure));
+        const probeFailure = new Error('Probe failed');
+        environmentProbe.throws(probeFailure);
+        packageProbe.rejects(probeFailure);
+        assert.strictEqual(await api.getEnvironment(scope), environment);
+        assert.deepStrictEqual(await api.getPackages(environment), []);
+        assert.ok(trace.calledWith(sinon.match.string, probeFailure));
 
-            const operationFailure = new Error('Operation failed');
-            getSelected.rejects(operationFailure);
-            await assert.rejects(api.getEnvironment(scope), (error) => error === operationFailure);
-        });
+        const operationFailure = new Error('Operation failed');
+        getSelected.rejects(operationFailure);
+        await assert.rejects(api.getEnvironment(scope), (error) => error === operationFailure);
+    });
+});
+
+suite('PythonEnvironmentApiImpl - createPythonEnvironmentItem', () => {
+    const manager = { name: 'test-manager' } as unknown as EnvironmentManager;
+
+    function makeApi(): PythonEnvironmentApiImpl {
+        type ApiArgs = ConstructorParameters<typeof PythonEnvironmentApiImpl>;
+        const internal = {
+            id: 'test-manager-id',
+            equals: (m: unknown) => m === manager,
+        };
+        const mockEnvManagers = {
+            managers: [internal],
+            onDidChangeActiveEnvironment: new EventEmitter().event,
+            onDidChangePackageProviderPackages: new EventEmitter().event,
+        } as unknown as ApiArgs[0];
+        const mockProjectManager = {
+            getProjects: () => [],
+            onDidChangeProjects: new EventEmitter().event,
+        } as unknown as ApiArgs[1];
+        return new PythonEnvironmentApiImpl(
+            mockEnvManagers,
+            mockProjectManager,
+            {} as unknown as ApiArgs[2],
+            {} as unknown as ApiArgs[3],
+            { onDidChangeEnvironmentVariables: new EventEmitter().event } as unknown as ApiArgs[4],
+            [],
+        );
+    }
+
+    function makeInfo(executable: string, args?: string[]): PythonEnvironmentInfo {
+        return {
+            name: 'test-env',
+            displayName: 'test-env',
+            displayPath: '/envs/test',
+            version: '3.12.0',
+            environmentPath: Uri.file('/envs/test'),
+            sysPrefix: '/envs/test',
+            execInfo: { run: { executable, args } },
+        };
+    }
+
+    test('produces the same envId.id for identical interpreter identity', () => {
+        const api = makeApi();
+        const first = api.createPythonEnvironmentItem(makeInfo('/usr/bin/python3'), manager);
+        const second = api.createPythonEnvironmentItem(makeInfo('/usr/bin/python3'), manager);
+        assert.strictEqual(first.envId.id, second.envId.id);
+    });
+
+    test('produces different envId.id for different executables', () => {
+        const api = makeApi();
+        const first = api.createPythonEnvironmentItem(makeInfo('/usr/bin/python3'), manager);
+        const second = api.createPythonEnvironmentItem(makeInfo('/usr/bin/python3.12'), manager);
+        assert.notStrictEqual(first.envId.id, second.envId.id);
+    });
+
+    test('produces different envId.id for different run args', () => {
+        const api = makeApi();
+        const first = api.createPythonEnvironmentItem(makeInfo('/usr/bin/python3', ['-I']), manager);
+        const second = api.createPythonEnvironmentItem(makeInfo('/usr/bin/python3', ['-E']), manager);
+        assert.notStrictEqual(first.envId.id, second.envId.id);
+    });
 });

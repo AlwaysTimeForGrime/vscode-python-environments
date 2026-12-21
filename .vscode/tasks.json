@@ -29,7 +29,10 @@
         },
         {
             "label": "tasks: build",
-            "dependsOn": ["npm: watch", "npm: watch-tests"],
+            "dependsOn": [
+                "npm: watch",
+                "npm: watch-tests"
+            ],
             "problemMatcher": [],
             "presentation": {
                 "reveal": "never",
@@ -39,7 +42,9 @@
         {
             "type": "npm",
             "script": "unittest",
-            "dependsOn": ["tasks: watch-tests"],
+            "dependsOn": [
+                "tasks: watch-tests"
+            ],
             "problemMatcher": "$tsc",
             "presentation": {
                 "reveal": "never",
@@ -49,6 +54,14 @@
                 "kind": "test",
                 "isDefault": false
             }
+        },
+        {
+            "type": "npm",
+            "script": "all:publish",
+            "path": "api",
+            "problemMatcher": [],
+            "label": "npm: all:publish - api",
+            "detail": "npm ci && npm run compile && npm run check:release && npm test"
         }
     ]
 }

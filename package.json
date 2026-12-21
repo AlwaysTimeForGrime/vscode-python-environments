@@ -87,6 +87,11 @@
                         }
                     }
                 },
+                "python-envs.discovery.enabled": {
+                    "type": "boolean",
+                    "description": "%python-envs.discovery.enabled.description%",
+                    "scope": "resource"
+                },
                 "python-envs.inlineScripts.enabled": {
                     "type": "boolean",
                     "description": "%python-envs.inlineScripts.enabled.description%",

@@ -21,13 +21,11 @@ import {
     onDidChangeConfiguration,
 } from '../common/workspace.apis';
 import { getUserConfiguredSetting } from '../helpers';
-import type { EnvironmentManagers } from './envManagers';
-import type {
-    PythonProjectManager,
-    PythonProjectSettings,
-} from './projectManager';
-import type { InternalEnvironmentManager } from '../managers/common/registeredManagers';
 import { NativeEnvInfo, NativePythonFinder } from '../managers/common/nativePythonFinder';
+import type { InternalEnvironmentManager } from '../managers/common/registeredManagers';
+import { isDiscoveryConsented } from './discoveryConsent';
+import type { EnvironmentManagers } from './envManagers';
+import type { PythonProjectManager, PythonProjectSettings } from './projectManager';
 
 /**
  * The default value of `python.defaultInterpreterPath`. Like the Python extension, treat it as "not
@@ -45,6 +43,12 @@ export interface PriorityChainResult {
     environment?: PythonEnvironment;
     /** Which priority level matched */
     source: 'pythonProjects' | 'defaultEnvManager' | 'defaultInterpreterPath' | 'autoDiscovery';
+    /**
+     * Set when auto-discovery was skipped because discovery consent has not
+     * been granted. Callers must not invoke `manager.get()` — that call IS
+     * the discovery being gated.
+     */
+    discoveryBlocked?: boolean;
 }
 
 /**
@@ -165,7 +169,25 @@ async function resolvePriorityChainCore(
         }
     }
 
-    // PRIORITY 4: Auto-discovery (no user-configured settings matched)
+    // PRIORITY 4: Auto-discovery (no user-configured settings matched).
+    // Discovery requires consent: the python-envs.discovery.enabled setting,
+    // granted via the post-install prompt, an explicit interpreter selection,
+    // or by the user writing the setting themselves.
+    if (!isDiscoveryConsented(scope)) {
+        traceInfo(`${logPrefix} Discovery consent not granted; skipping auto-discovery`);
+        const venvManager = envManagers.getEnvironmentManager(VENV_MANAGER_ID);
+        const systemManager = envManagers.getEnvironmentManager(SYSTEM_MANAGER_ID);
+        const fallbackManager = scope
+            ? (venvManager ?? systemManager ?? envManagers.managers[0])
+            : (systemManager ?? venvManager ?? envManagers.managers[0]);
+        if (!fallbackManager) {
+            throw new Error('No environment managers available');
+        }
+        return {
+            result: { manager: fallbackManager, source: 'autoDiscovery', discoveryBlocked: true },
+            errors,
+        };
+    }
     const autoDiscoverResult = await autoDiscoverEnvironment(scope, envManagers);
     return { result: autoDiscoverResult, errors };
 }
@@ -302,6 +324,7 @@ export async function applyInitialEnvironmentSelection(
     });
 
     const allErrors: SettingResolutionError[] = [];
+    const unresolvedFolders: string[] = [];
     let workspaceFolderResolved = false;
     let resolvedFolderCount = 0;
     const selectionStopWatch = new StopWatch();
@@ -318,13 +341,18 @@ export async function applyInitialEnvironmentSelection(
             );
             allErrors.push(...errors);
 
-            const env = result.environment ?? (await result.manager.get(folder.uri));
+            const env =
+                result.environment ?? (result.discoveryBlocked ? undefined : await result.manager.get(folder.uri));
 
             sendTelemetryEvent(EventNames.ENV_SELECTION_RESULT, scopeStopWatch.elapsedTime, {
                 scope: 'workspace',
                 prioritySource: result.source,
                 managerId: result.manager.id,
-                resolutionPath: result.environment ? 'envPreResolved' : 'managerDiscovery',
+                resolutionPath: result.environment
+                    ? 'envPreResolved'
+                    : result.discoveryBlocked
+                      ? 'discoveryBlocked'
+                      : 'managerDiscovery',
                 hasPersistedSelection: env !== undefined,
             });
 
@@ -338,14 +366,20 @@ export async function applyInitialEnvironmentSelection(
             if (env) {
                 workspaceFolderResolved = true;
                 resolvedFolderCount++;
+            } else if (errors.length === 0) {
+                unresolvedFolders.push(folder.name);
             }
 
             traceInfo(
-                `[interpreterSelection] ${folder.name}: ${env?.displayName ?? 'none'} (source: ${result.source})`,
+                `[interpreterSelection] ${folder.name}: ${env?.displayName ?? 'none'} (source: ${result.source}${result.source === 'autoDiscovery' ? '' : ', discovery consent not required'})`,
             );
         } catch (err) {
             traceError(`[interpreterSelection] Failed to set environment for ${folder.uri.fsPath}: ${err}`);
         }
+    }
+
+    if (unresolvedFolders.length > 0) {
+        notifyUserOfMissingInterpreter(unresolvedFolders.join(', '), 'folders');
     }
 
     // Resolve global scope (fallback for files outside workspace folders).
@@ -361,13 +395,18 @@ export async function applyInitialEnvironmentSelection(
                 api,
             );
 
-            const env = result.environment ?? (await result.manager.get(undefined));
+            const env =
+                result.environment ?? (result.discoveryBlocked ? undefined : await result.manager.get(undefined));
 
             sendTelemetryEvent(EventNames.ENV_SELECTION_RESULT, globalStopWatch.elapsedTime, {
                 scope: 'global',
                 prioritySource: result.source,
                 managerId: result.manager.id,
-                resolutionPath: result.environment ? 'envPreResolved' : 'managerDiscovery',
+                resolutionPath: result.environment
+                    ? 'envPreResolved'
+                    : result.discoveryBlocked
+                      ? 'discoveryBlocked'
+                      : 'managerDiscovery',
                 hasPersistedSelection: env !== undefined,
             });
 
@@ -376,7 +415,13 @@ export async function applyInitialEnvironmentSelection(
                 explicit: isExplicitSelection(result, env),
             });
 
-            traceInfo(`[interpreterSelection] global: ${env?.displayName ?? 'none'} (source: ${result.source})`);
+            if (!env && globalErrors.length === 0) {
+                notifyUserOfMissingInterpreter('global', 'global');
+            }
+
+            traceInfo(
+                `[interpreterSelection] global: ${env?.displayName ?? 'none'} (source: ${result.source}${result.source === 'autoDiscovery' ? '' : ', discovery consent not required'})`,
+            );
 
             return globalErrors;
         } catch (err) {
@@ -481,6 +526,37 @@ function filterLiveSettingErrors(
         }
         return true;
     });
+}
+
+/**
+ * Warn once per session when a scope resolves to no interpreter at all.
+ * Deduped via warnedSettings so repeated selection runs (settings changes,
+ * refreshes) do not re-prompt; the key is per scope group.
+ */
+function notifyUserOfMissingInterpreter(scopeLabel: string, dedupKey: string): void {
+    const key = `noInterpreter:${dedupKey}`;
+    if (warnedSettings.has(key)) {
+        return;
+    }
+    warnedSettings.add(key);
+
+    void (async () => {
+        try {
+            const openSettings = l10n.t('Open Settings');
+            const result = await showWarningMessage(
+                l10n.t(
+                    "No Python interpreter found for '{0}'. Select an interpreter or check your settings.",
+                    scopeLabel,
+                ),
+                openSettings,
+            );
+            if (result === openSettings) {
+                await commands.executeCommand('workbench.action.openSettings', 'python-envs.defaultEnvManager');
+            }
+        } catch (err) {
+            traceError(`[interpreterSelection] Failed to show missing interpreter notification: ${err}`);
+        }
+    })();
 }
 
 function notifyUserOfSettingErrorsInBackground(errors: SettingResolutionError[]): void {
@@ -601,10 +677,7 @@ async function toAbsoluteInterpreterPath(interpreterPath: string, scope: Uri | u
         // Keep bare commands intact when they are absent from the extension host's PATH.
         // The native finder can resolve them using its own environment (for example, the
         // integrated terminal's shell environment).
-        const workspaceCandidate = path.resolve(
-            getWorkspaceFolder(scope)?.uri.fsPath ?? scope.fsPath,
-            interpreterPath,
-        );
+        const workspaceCandidate = path.resolve(getWorkspaceFolder(scope)?.uri.fsPath ?? scope.fsPath, interpreterPath);
         try {
             if ((await fs.stat(workspaceCandidate)).isDirectory()) {
                 return workspaceCandidate;
@@ -734,7 +807,8 @@ export function registerInterpreterSettingsChangeListener(
         const relevantSettingsChanged =
             e.affectsConfiguration('python.defaultInterpreterPath') ||
             e.affectsConfiguration('python-envs.defaultEnvManager') ||
-            e.affectsConfiguration('python-envs.pythonProjects');
+            e.affectsConfiguration('python-envs.pythonProjects') ||
+            e.affectsConfiguration('python-envs.discovery.enabled');
 
         if (relevantSettingsChanged) {
             traceInfo(

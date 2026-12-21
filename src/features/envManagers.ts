@@ -19,9 +19,9 @@ import {
     PackageManagerAlreadyRegisteredError,
 } from '../common/errors/AlreadyRegisteredError';
 import {
+    getInlineScriptRoutingKey,
     InlineScriptRouteabilityChangeEvent,
     InlineScriptRoutingRegistry,
-    getInlineScriptRoutingKey,
 } from '../common/inlineScript/routingRegistry';
 import { traceError, traceVerbose } from '../common/logging';
 import { StopWatch } from '../common/stopWatch';
@@ -29,9 +29,10 @@ import { EventNames } from '../common/telemetry/constants';
 import { sendTelemetryEvent } from '../common/telemetry/sender';
 import { getCallingExtension } from '../common/utils/frameUtils';
 import { normalizePath } from '../common/utils/pathUtils';
-import { InternalEnvironmentManager, InternalPackageManager } from '../managers/common/registeredManagers';
-import { ProjectScopedPackageManagerCache } from '../managers/common/projectScopedPackageManagerCache';
 import { PythonToolError, throwIfCancelled } from '../internal/pythonToolSupport';
+import { ProjectScopedPackageManagerCache } from '../managers/common/projectScopedPackageManagerCache';
+import { InternalEnvironmentManager, InternalPackageManager } from '../managers/common/registeredManagers';
+import { grantDiscoveryConsent } from './discoveryConsent';
 import type { PythonProjectManager, PythonProjectSettings } from './projectManager';
 import {
     EditAllManagerSettings,
@@ -607,6 +608,11 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
             return this.setEnvironments(scope, environment, shouldPersistSettings, options);
         }
         const explicit = options?.explicit ?? shouldPersistSettings;
+        if (explicit && shouldPersistSettings && environment) {
+            // An explicit, persisted interpreter selection constitutes discovery
+            // consent — record it so auto-discovery can run for other scopes.
+            void grantDiscoveryConsent();
+        }
         if (this.shouldSerializeInlineScriptProjectSelection(scope, environment, shouldPersistSettings)) {
             return this.enqueueInlineScriptProjectSelection(() =>
                 this.setEnvironmentCore(scope, environment, shouldPersistSettings, explicit),
@@ -678,9 +684,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                 ? this.beginSelectionOperation(this.getInlineScriptSelectionKey(scope))
                 : undefined;
         const inlineOverrideHandoffOperation =
-            clearingInlineRoutingOverride &&
-            scope instanceof Uri &&
-            this.inlineScriptRouting?.shouldRoute(scope)
+            clearingInlineRoutingOverride && scope instanceof Uri && this.inlineScriptRouting?.shouldRoute(scope)
                 ? this.beginSelectionOperation(this.getInlineScriptSelectionKey(scope))
                 : undefined;
         try {
@@ -710,9 +714,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
             throwIfCancelled(token);
             const packageManager = this.getPackageManager(environment);
             const canPersistSettings =
-                project &&
-                packageManager &&
-                this.canPersistManagerSettingForScope(scope, manager, project);
+                project && packageManager && this.canPersistManagerSettingForScope(scope, manager, project);
             if (canPersistSettings) {
                 await setAllManagerSettings(
                     [
@@ -786,6 +788,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                             uri: this.getActiveSelectionUri(scope, manager, project),
                             new: environment,
                             old: oldEnv,
+                            reason: environment ? 'selection' : 'cleared',
                         });
                         resolve();
                     } catch (err) {
@@ -817,6 +820,11 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
         options?: SetEnvironmentOptions,
     ): Promise<void> {
         const explicit = options?.explicit ?? shouldPersistSettings;
+        if (explicit && shouldPersistSettings && environment) {
+            // An explicit, persisted interpreter selection constitutes discovery
+            // consent — record it so auto-discovery can run for other scopes.
+            void grantDiscoveryConsent();
+        }
         if (this.shouldSerializeInlineScriptProjectSelection(scope, environment, shouldPersistSettings)) {
             return this.enqueueInlineScriptProjectSelection(() =>
                 this.setEnvironmentsCore(scope, environment, shouldPersistSettings, explicit),
@@ -916,6 +924,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                             uri: this.getActiveSelectionUri(selection.scope, manager, selection.project),
                             new: environment,
                             old: oldEnv,
+                            reason: 'selection',
                         });
                     }
                 });
@@ -949,7 +958,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                     const oldEnv = this._activeSelection.get('global');
                     if (explicitSelection !== 'kept' && !this.isSameEnvironment(oldEnv, environment)) {
                         this._activeSelection.set('global', environment);
-                        events.push({ uri: undefined, new: environment, old: oldEnv });
+                        events.push({ uri: undefined, new: environment, old: oldEnv, reason: 'selection' });
                     }
                 }
             }
@@ -1018,6 +1027,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                                     uri: this.getActiveSelectionUri(selection.scope, manager, selection.project),
                                     new: newEnv,
                                     old: oldEnv,
+                                    reason: 'cleared',
                                 });
                             }
                         }),
@@ -1042,7 +1052,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                         const oldEnv = this._activeSelection.get('global');
                         if (explicitSelection !== 'kept' && !this.isSameEnvironment(oldEnv, newEnv)) {
                             this._activeSelection.set('global', newEnv);
-                            events.push({ uri: undefined, new: newEnv, old: oldEnv });
+                            events.push({ uri: undefined, new: newEnv, old: oldEnv, reason: 'cleared' });
                         }
                     }
                 }
@@ -1203,6 +1213,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                 uri: this.getActiveSelectionUri(scope, manager, project),
                 new: newEnv,
                 old: oldEnv,
+                reason: notifyIfUnchanged ? 'republish' : 'refresh',
             }),
         );
     }
@@ -1258,9 +1269,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
         project: PythonProject | undefined,
     ): InternalEnvironmentManager | undefined {
         const cachedEnv = this._activeSelection.get(this.getProjectSelectionKey(project));
-        const cachedManager = cachedEnv
-            ? this._environmentManagers.get(cachedEnv.envId.managerId)
-            : undefined;
+        const cachedManager = cachedEnv ? this._environmentManagers.get(cachedEnv.envId.managerId) : undefined;
 
         if (context === undefined && cachedManager && this._explicitSelections.has('global')) {
             return cachedManager;
@@ -1347,6 +1356,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                     uri: this.getActiveSelectionUri(scope, effectiveManager, project),
                     old: oldEnvironment,
                     new: newEnvironment,
+                    reason: 'reroute',
                 },
             ]);
         }
@@ -1357,9 +1367,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
         return (this._selectionOperationCounters.get(key) ?? 0) === operation;
     }
 
-    private async handleInlineScriptRouteabilityChange(
-        event: InlineScriptRouteabilityChangeEvent,
-    ): Promise<void> {
+    private async handleInlineScriptRouteabilityChange(event: InlineScriptRouteabilityChangeEvent): Promise<void> {
         const { uri, previousRouteable } = event;
         const project = this.pm.get(uri);
         const exactManager = this.getExactProjectEnvironmentManager(uri, project);
@@ -1403,6 +1411,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
                     uri: this.getActiveSelectionUri(uri, manager, latestProject),
                     old: oldEnv,
                     new: newEnv,
+                    reason: 'routeability',
                 },
             ]);
         }
@@ -1461,10 +1470,9 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
         const operation =
             manager.id === INLINE_SCRIPT_MANAGER_ID
                 ? selectionOperation
-                : inlineOverrideHandoffOperation ?? inlineClearOperation;
+                : (inlineOverrideHandoffOperation ?? inlineClearOperation);
         return (
-            operation === undefined ||
-            this.commitSelectionOperation(this.getInlineScriptSelectionKey(scope), operation)
+            operation === undefined || this.commitSelectionOperation(this.getInlineScriptSelectionKey(scope), operation)
         );
     }
 
@@ -1490,8 +1498,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
     ): Promise<PreparedInlineScriptProjectRegistration | undefined> {
         const existingProject = this.pm.get(scope);
         const hasExactProject =
-            existingProject !== undefined &&
-            normalizePath(existingProject.uri.fsPath) === normalizePath(scope.fsPath);
+            existingProject !== undefined && normalizePath(existingProject.uri.fsPath) === normalizePath(scope.fsPath);
         const project = hasExactProject
             ? existingProject
             : this.pm.create(path.basename(scope.fsPath) || scope.fsPath, scope);
@@ -1544,10 +1551,7 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
     private async rollbackInlineScriptProjectRegistration(
         prepared: PreparedInlineScriptProjectRegistration,
     ): Promise<void> {
-        const removeProject = await rollbackInlineScriptPythonProjectSetting(
-            prepared.project,
-            prepared.registration,
-        );
+        const removeProject = await rollbackInlineScriptPythonProjectSetting(prepared.project, prepared.registration);
         if (removeProject && prepared.addedProject) {
             this.pm.remove(prepared.project);
         }
@@ -1577,20 +1581,30 @@ export class PythonEnvironmentManagers implements EnvironmentManagers {
         return true;
     }
 
-    private isSameEnvironment(
-        first: PythonEnvironment | undefined,
-        second: PythonEnvironment | undefined,
-    ): boolean {
+    private isSameEnvironment(first: PythonEnvironment | undefined, second: PythonEnvironment | undefined): boolean {
         if (first === second) {
             return true;
         }
+
         if (!first || !second || first.envId.managerId !== second.envId.managerId) {
             return false;
         }
-        return first.envId.managerId === INLINE_SCRIPT_MANAGER_ID
-            ? normalizePath(first.environmentPath.fsPath) === normalizePath(second.environmentPath.fsPath) &&
-                  first.version === second.version
-            : first.envId.id === second.envId.id;
+        if (first.envId.managerId === INLINE_SCRIPT_MANAGER_ID) {
+            return (
+                normalizePath(first.environmentPath.fsPath) === normalizePath(second.environmentPath.fsPath) &&
+                first.version === second.version
+            );
+        }
+        const firstRun = first.execInfo.run;
+        const secondRun = second.execInfo.run;
+        if (
+            normalizePath(firstRun.executable) === normalizePath(secondRun.executable) &&
+            JSON.stringify(firstRun.args) === JSON.stringify(secondRun.args) &&
+            first.version === second.version
+        ) {
+            return true;
+        }
+        return first.envId.id === second.envId.id;
     }
 
     private async fireActiveEnvironmentEvents(events: readonly DidChangeEnvironmentEventArgs[]): Promise<void> {
