@@ -1,6 +1,6 @@
 # Refactoring Into A Stateless Architecture
 
-## Manifesto (Labor Party Like)
+## Manifesto
 
 - [ ] Respect user's selection when explicit, for the following, python interpreter selection scenarios:
   - [ ] If a folder is added to a workspace, and the user has selected an interpreter for that folder, with a filepath to the interpreter, then that interpreter should be used.
@@ -51,21 +51,21 @@
 
 ## Files of Interest
 
-- c:\Projects\vscode-python-environments/src/features/envManagers.ts
-  - [ ] selection cache, refreshEnvironment, isSameEnvironment, _explicitSelections the coherence core
-- c:\Projects\vscode-python-environments/src/features/interpreterSelection.ts
-  - [ ] the priority chain (resolvePriorityChainCore)  
-- c:\Projects\vscode-python-environments/src/managers/common/fastPath.ts
+- c:\\Projects\\vscode-python-environments/src/features/envManagers.ts
+  - [ ] selection cache, refreshEnvironment, isSameEnvironment, \_explicitSelections the coherence core
+- c:\\Projects\\vscode-python-environments/src/features/interpreterSelection.ts
+  - [ ] the priority chain (resolvePriorityChainCore)
+- c:\\Projects\\vscode-python-environments/src/managers/common/fastPath.ts
   - [ ] the sqlite fast path / divergent-answer mechanism
-- c:\Projects\vscode-python-environments/src/managers/builtin/cache.ts + sysPythonManager.ts
+- c:\\Projects\\vscode-python-environments/src/managers/builtin/cache.ts + sysPythonManager.ts
   - [ ] the Memento layer and get() fast/slow split
-- c:\Projects\vscode-python-environments/src/extensionApi.ts:117-175
+- c:\\Projects\\vscode-python-environments/src/extensionApi.ts:117-175
   - [ ] how manager events get funneled into refreshEnvironment
 
 ## Known Consumers
 
 - [ ] ms-python.python
-  - the deepest consumer by far: wraps **getEnvironment, resolveEnvironment, refreshEnvironments**, all three run APIs, **getPythonProject**, re-fires **onDidChangeEnvironment** through its own emitter (api.internal.ts:135-137), and calls the **python-envs.clearCache** command directly (:207-212). It also feature-detects the private **__pythonTools** API via version === 1 + method sniffing (:99-112) — that's their versioning pattern for unstable surface.
+  - the deepest consumer by far: wraps **getEnvironment, resolveEnvironment, refreshEnvironments**, all three run APIs, **getPythonProject**, re-fires **onDidChangeEnvironment** through its own emitter (api.internal.ts:135-137), and calls the **python-envs.clearCache** command directly (:207-212). It also feature-detects the private **\_\_pythonTools** API via version === 1 + method sniffing (:99-112) — that's their versioning pattern for unstable surface.
 - [ ] Pylance
   - closed-source but confirmed: the GET_ENVIRONMENT_TIMEOUT_MS comment names "Pylance's workspace/configuration handler" as the design driver.
 - [ ] pyrefly
@@ -77,7 +77,7 @@
 
 api.ts:8: "Do not introduce any breaking changes to this API" — flat rule, no semver gate
 Capability queries (getEnvironmentManagerCapability, getPackageManagerCapability) — the sanctioned way to add features: new capabilities old consumers ignore
-__pythonTools — private surface, explicitly versioned (version: 1), free to change independently
+\_\_pythonTools — private surface, explicitly versioned (version: 1), free to change independently
 Additive convention — new methods/events/optional fields are safe
 
 ## Flexibility Map
@@ -97,7 +97,7 @@ Event dedup/frequency changes — this is the trap. Consumers treat events as hi
 
 **PythonEnvironmentApi** method signatures, event payload shapes (**DidChangeEnvironmentEventArgs** {uri, old, new})
 **getEnvironment** selection semantics — what it returns per scope is the contract
-**python-envs.*** settings keys, manager IDs (**ms-python.python:venv** etc. — they're in users' settings files)
+**python-envs.**\* settings keys, manager IDs (**ms-python.python:venv** etc. — they're in users' settings files)
 Timing characteristics consumers may implicitly depend on (the 1s timeout contract)
 
 ## Practicalities

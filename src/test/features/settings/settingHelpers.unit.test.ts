@@ -401,7 +401,7 @@ suite('Setting Helpers - Empty Path Bug Fix', () => {
     });
 
     suite('addPythonProjectSetting - Multi-root Workspace', () => {
-        test('should use "." for workspace root path instead of empty string', async () => {
+        test('should persist root managers as folder-scoped defaults instead of pythonProjects entries', async () => {
             // Setup: multi-root workspace
             const secondWorkspaceUri = Uri.file(process.platform === 'win32' ? 'C:\\workspace2' : '/workspace2');
             const secondWorkspaceFolder: WorkspaceFolder = {
@@ -410,6 +410,7 @@ suite('Setting Helpers - Empty Path Bug Fix', () => {
                 index: 1,
             };
             sinon.stub(workspaceApis, 'getWorkspaceFolders').returns([workspaceFolder, secondWorkspaceFolder]);
+            sinon.stub(workspaceApis, 'getWorkspaceFile').returns(Uri.file('/test.code-workspace'));
             sinon.stub(workspaceApis, 'getConfiguration').returns(createMockConfigForWorkspace());
             sinon.stub(workspaceApis, 'getWorkspaceFolder').returns(workspaceFolder);
 
@@ -419,19 +420,19 @@ suite('Setting Helpers - Empty Path Bug Fix', () => {
             await addPythonProjectSetting([
                 {
                     project: rootProject,
-                    envManager: VENV_MANAGER_ID,
+                    envManager: CONDA_MANAGER_ID_CONSTANT,
                     packageManager: PIP_MANAGER_ID,
                 },
             ]);
 
-            // Should write to pythonProjects
+            // Workspace roots are already projects via their folder; no pythonProjects entry
             const pythonProjectsUpdates = updateCalls.filter((c) => c.key === 'pythonProjects');
-            assert.strictEqual(pythonProjectsUpdates.length, 1, 'Should write to pythonProjects in multi-root');
+            assert.strictEqual(pythonProjectsUpdates.length, 0, 'Should NOT write to pythonProjects for workspace root');
 
-            // The path should be "." not empty string
-            const projects = pythonProjectsUpdates[0].value as any[];
-            assert.ok(projects.length > 0, 'Should have at least one project entry');
-            assert.strictEqual(projects[0].path, '.', 'Path should be "." not empty string for workspace root');
+            const envManagerUpdates = updateCalls.filter((c) => c.key === 'defaultEnvManager');
+            assert.strictEqual(envManagerUpdates.length, 1, 'Should write to defaultEnvManager');
+            assert.strictEqual(envManagerUpdates[0].value, CONDA_MANAGER_ID_CONSTANT);
+            assert.strictEqual(envManagerUpdates[0].target, ConfigurationTarget.WorkspaceFolder);
         });
     });
 
@@ -466,8 +467,8 @@ suite('Setting Helpers - Empty Path Bug Fix', () => {
             });
         }
 
-        test('should use "." for workspace root path instead of empty string when workspaceFile exists', async () => {
-            // Setup: multi-root workspace with workspace file
+        test('should persist root managers as folder-scoped defaults when workspaceFile exists', async () => {
+            // Setup: workspace file present (multi-root style settings layout)
             sinon.stub(workspaceApis, 'getWorkspaceFolders').returns([workspaceFolder]);
             sinon.stub(workspaceApis, 'getWorkspaceFile').returns(Uri.file('/test.code-workspace'));
             const mockConfig = createMockConfigForWorkspace();
@@ -484,19 +485,19 @@ suite('Setting Helpers - Empty Path Bug Fix', () => {
             await setAllManagerSettings([
                 {
                     project: rootProject,
-                    envManager: VENV_MANAGER_ID,
+                    envManager: CONDA_MANAGER_ID_CONSTANT,
                     packageManager: PIP_MANAGER_ID,
                 },
             ]);
 
-            // Should write to pythonProjects
+            // Workspace roots are already projects via their folder; no pythonProjects entry
             const pythonProjectsUpdates = updateCalls.filter((c) => c.key === 'pythonProjects');
-            assert.strictEqual(pythonProjectsUpdates.length, 1, 'Should write to pythonProjects');
+            assert.strictEqual(pythonProjectsUpdates.length, 0, 'Should NOT write to pythonProjects for workspace root');
 
-            // The path should be "." not empty string
-            const projects = pythonProjectsUpdates[0].value as any[];
-            assert.ok(projects.length > 0, 'Should have at least one project entry');
-            assert.strictEqual(projects[0].path, '.', 'Path should be "." not empty string for workspace root');
+            const envManagerUpdates = updateCalls.filter((c) => c.key === 'defaultEnvManager');
+            assert.strictEqual(envManagerUpdates.length, 1, 'Should write to defaultEnvManager');
+            assert.strictEqual(envManagerUpdates[0].value, CONDA_MANAGER_ID_CONSTANT);
+            assert.strictEqual(envManagerUpdates[0].target, ConfigurationTarget.WorkspaceFolder);
         });
     });
 });
@@ -555,6 +556,8 @@ suite('Setting Helpers - Empty Path Migration', () => {
             }
             return defaultValue;
         };
+        (mockConfig as any).inspect = (key: string) =>
+            key === 'pythonProjects' ? { workspaceValue: existingProjects } : undefined;
 
         mockConfig.update = (
             section: string,
@@ -607,7 +610,7 @@ suite('Setting Helpers - Empty Path Migration', () => {
             assert.strictEqual(envManagerUpdates[0].value, CONDA_MANAGER_ID);
         });
 
-        test('should fix empty path to "." when updating in multi-root workspace', async () => {
+        test('should remove the stale root entry and use folder defaults in multi-root workspace', async () => {
             // Setup: multi-root workspace with existing buggy empty path entry
             const secondWorkspaceUri = Uri.file(process.platform === 'win32' ? 'C:\\workspace2' : '/workspace2');
             const secondWorkspaceFolder: WorkspaceFolder = {
@@ -616,6 +619,7 @@ suite('Setting Helpers - Empty Path Migration', () => {
                 index: 1,
             };
             sinon.stub(workspaceApis, 'getWorkspaceFolders').returns([workspaceFolder, secondWorkspaceFolder]);
+            sinon.stub(workspaceApis, 'getWorkspaceFile').returns(Uri.file('/test.code-workspace'));
             sinon.stub(workspaceApis, 'getConfiguration').returns(createMockConfigWithExistingEmptyPath());
             sinon.stub(workspaceApis, 'getWorkspaceFolder').returns(workspaceFolder);
 
@@ -630,15 +634,17 @@ suite('Setting Helpers - Empty Path Migration', () => {
                 },
             ]);
 
-            // Should write to pythonProjects
+            // The stale entry should be removed from the workspace-level setting
             const pythonProjectsUpdates = updateCalls.filter((c) => c.key === 'pythonProjects');
-            assert.strictEqual(pythonProjectsUpdates.length, 1, 'Should write to pythonProjects');
+            assert.strictEqual(pythonProjectsUpdates.length, 1, 'Should write to pythonProjects to remove the entry');
+            assert.strictEqual(pythonProjectsUpdates[0].value, undefined, 'Entry should be removed');
+            assert.strictEqual(pythonProjectsUpdates[0].target, ConfigurationTarget.Workspace);
 
-            // The path should be fixed to "." not empty string
-            const projects = pythonProjectsUpdates[0].value as any[];
-            assert.ok(projects.length > 0, 'Should have at least one project entry');
-            assert.strictEqual(projects[0].path, '.', 'Path should be fixed to "." not empty string');
-            assert.strictEqual(projects[0].envManager, CONDA_MANAGER_ID, 'envManager should be updated');
+            // Manager choice persists as a folder-scoped default instead
+            const envManagerUpdates = updateCalls.filter((c) => c.key === 'defaultEnvManager');
+            assert.strictEqual(envManagerUpdates.length, 1, 'Should write to defaultEnvManager');
+            assert.strictEqual(envManagerUpdates[0].value, CONDA_MANAGER_ID);
+            assert.strictEqual(envManagerUpdates[0].target, ConfigurationTarget.WorkspaceFolder);
         });
     });
 
@@ -683,7 +689,7 @@ suite('Setting Helpers - Empty Path Migration', () => {
             assert.strictEqual(envManagerUpdates[0].value, CONDA_MANAGER_ID);
         });
 
-        test('should fix empty path to "." when updating in multi-root workspace', async () => {
+        test('should remove the stale root entry and use folder defaults in multi-root workspace', async () => {
             // Setup: multi-root workspace (with workspace file) and existing buggy empty path entry
             sinon.stub(workspaceApis, 'getWorkspaceFolders').returns([workspaceFolder]);
             sinon.stub(workspaceApis, 'getWorkspaceFile').returns(Uri.file('/test.code-workspace'));
@@ -706,15 +712,17 @@ suite('Setting Helpers - Empty Path Migration', () => {
                 },
             ]);
 
-            // Should write to pythonProjects
+            // The stale folder-level entry should be removed
             const pythonProjectsUpdates = updateCalls.filter((c) => c.key === 'pythonProjects');
-            assert.strictEqual(pythonProjectsUpdates.length, 1, 'Should write to pythonProjects');
+            assert.strictEqual(pythonProjectsUpdates.length, 1, 'Should write to pythonProjects to remove the entry');
+            assert.strictEqual(pythonProjectsUpdates[0].value, undefined, 'Entry should be removed');
+            assert.strictEqual(pythonProjectsUpdates[0].target, ConfigurationTarget.WorkspaceFolder);
 
-            // The path should be fixed to "." not empty string
-            const projects = pythonProjectsUpdates[0].value as any[];
-            assert.ok(projects.length > 0, 'Should have at least one project entry');
-            assert.strictEqual(projects[0].path, '.', 'Path should be fixed to "." not empty string');
-            assert.strictEqual(projects[0].envManager, CONDA_MANAGER_ID, 'envManager should be updated');
+            // Manager choice persists as a folder-scoped default instead
+            const envManagerUpdates = updateCalls.filter((c) => c.key === 'defaultEnvManager');
+            assert.strictEqual(envManagerUpdates.length, 1, 'Should write to defaultEnvManager');
+            assert.strictEqual(envManagerUpdates[0].value, CONDA_MANAGER_ID);
+            assert.strictEqual(envManagerUpdates[0].target, ConfigurationTarget.WorkspaceFolder);
         });
     });
 });

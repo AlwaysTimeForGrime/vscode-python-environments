@@ -78,6 +78,60 @@ export function getExactPythonProjectSetting(
     return config && typeof config.get === 'function' ? getSettings(wm, config, scope) : undefined;
 }
 
+interface RootManagerDefaults {
+    envManager?: string;
+    packageManager?: string;
+}
+
+/**
+ * Workspace roots are already projects via their folder, so manager choices for
+ * them persist as folder-scoped defaults rather than pythonProjects entries that
+ * duplicate the folder. Removes any stored entry for the project at both the
+ * workspace-folder and workspace levels, then writes the provided defaults.
+ */
+function persistRootProjectManagers(
+    config: WorkspaceConfiguration,
+    w: WorkspaceFolder,
+    pwPath: string,
+    defaults: RootManagerDefaults,
+    promises: Thenable<void>[],
+    persistExplicit = false,
+): void {
+    const matches = (s: PythonProjectSettings) =>
+        (!s.workspace || s.workspace === w.name) &&
+        normalizePath(path.resolve(w.uri.fsPath, s.path)) === pwPath;
+    const projectsInspect = config.inspect<PythonProjectSettings[]>('pythonProjects');
+    const levels: Array<[PythonProjectSettings[] | undefined, ConfigurationTarget]> = [
+        [projectsInspect?.workspaceFolderValue, ConfigurationTarget.WorkspaceFolder],
+        [projectsInspect?.workspaceValue, ConfigurationTarget.Workspace],
+    ];
+    for (const [entries, target] of levels) {
+        if (!entries?.some(matches)) {
+            continue;
+        }
+        const cleaned = entries.filter((s) => !matches(s));
+        promises.push(config.update('pythonProjects', cleaned.length > 0 ? cleaned : undefined, target));
+    }
+
+    const folderScoped = workspaceApis.getWorkspaceFile() !== undefined;
+    const target = folderScoped ? ConfigurationTarget.WorkspaceFolder : ConfigurationTarget.Workspace;
+    const envManagerInspect = config.inspect<string>('defaultEnvManager');
+    const currentEnvManager = persistExplicit
+        ? folderScoped
+            ? envManagerInspect?.workspaceFolderValue
+            : envManagerInspect?.workspaceValue
+        : config.get('defaultEnvManager');
+    if (defaults.envManager !== undefined && currentEnvManager !== defaults.envManager) {
+        promises.push(config.update('defaultEnvManager', defaults.envManager, target));
+    }
+    if (
+        defaults.packageManager !== undefined &&
+        config.get('defaultPackageManager') !== defaults.packageManager
+    ) {
+        promises.push(config.update('defaultPackageManager', defaults.packageManager, target));
+    }
+}
+
 export function getProjectEnvironmentManagerSetting(
     wm: PythonProjectManager,
     scope: Uri,
@@ -209,10 +263,7 @@ export async function setAllManagerSettings(
     workspaces.forEach((es, w) => {
         const config = workspaceApis.getConfiguration('python-envs', w);
         const overrides = config.get<PythonProjectSettings[]>('pythonProjects', []);
-        const projectsInspect = config.inspect<PythonProjectSettings[]>('pythonProjects');
-        const existingProjectsSetting =
-            projectsInspect?.workspaceFolderValue ?? projectsInspect?.workspaceValue ?? undefined;
-        const originalOverridesLength = overrides.length;
+        let nonRootModified = false;
 
         es.forEach((e) => {
             const pwPath = normalizePath(e.project.uri.fsPath);
@@ -223,23 +274,22 @@ export async function setAllManagerSettings(
                     normalizePath(path.resolve(w.uri.fsPath, s.path)) === pwPath,
             );
 
-            // For workspace root in single-folder workspaces (no workspaceFile),
-            // use default settings instead of pythonProjects entries
-            if (isRoot && !workspaceFile) {
-                // Remove existing entry if present (migration from buggy empty path)
+            // Workspace roots are already projects via their folder; persist the
+            // manager choice as folder-scoped defaults instead of a pythonProjects
+            // entry that duplicates the folder. The helper removes stored entries
+            // per settings level, so keep the merged array consistent without
+            // triggering the batch write below.
+            if (isRoot) {
+                persistRootProjectManagers(
+                    config,
+                    w,
+                    pwPath,
+                    { envManager: e.envManager, packageManager: e.packageManager },
+                    promises,
+                    persistNewProjects,
+                );
                 if (index >= 0) {
                     overrides.splice(index, 1);
-                }
-                const currentManager = persistNewProjects
-                    ? config.inspect<string>('defaultEnvManager')?.workspaceValue
-                    : config.get('defaultEnvManager');
-                if (currentManager !== e.envManager) {
-                    promises.push(config.update('defaultEnvManager', e.envManager, ConfigurationTarget.Workspace));
-                }
-                if (config.get('defaultPackageManager') !== e.packageManager) {
-                    promises.push(
-                        config.update('defaultPackageManager', e.packageManager, ConfigurationTarget.Workspace),
-                    );
                 }
             } else if (index >= 0) {
                 overrides[index].envManager = e.envManager;
@@ -251,6 +301,7 @@ export async function setAllManagerSettings(
                 if (overrides[index].path === '') {
                     overrides[index].path = '.';
                 }
+                nonRootModified = true;
             } else if (workspaceFile || persistNewProjects) {
                 // Use "." for workspace root instead of empty string
                 const projectPath = persistNewProjects ? e.project.uri.fsPath : pwPath;
@@ -260,6 +311,7 @@ export async function setAllManagerSettings(
                     envManager: e.envManager,
                     packageManager: e.packageManager,
                 });
+                nonRootModified = true;
             } else {
                 if (config.get('defaultEnvManager') !== e.envManager) {
                     promises.push(config.update('defaultEnvManager', e.envManager, ConfigurationTarget.Workspace));
@@ -272,15 +324,9 @@ export async function setAllManagerSettings(
             }
         });
 
-        // Only write pythonProjects if:
-        // 1. There was already an explicit setting  OR
-        // 2. adding new project entries  OR
-        // 3. removing entries (migration from buggy empty path)
-        const shouldWriteProjects =
-            existingProjectsSetting !== undefined ||
-            overrides.length > originalOverridesLength ||
-            overrides.length < originalOverridesLength;
-        if (shouldWriteProjects) {
+        // Only write pythonProjects for non-root edits; root projects persist via
+        // folder-scoped defaults handled per edit above.
+        if (nonRootModified) {
             // If all entries are removed, set to undefined to clean up settings
             const valueToWrite = overrides.length > 0 ? overrides : undefined;
             promises.push(
@@ -349,6 +395,10 @@ export async function setEnvironmentManager(edits: EditEnvManagerSettings[]): Pr
 
         es.forEach((e) => {
             const pwPath = normalizePath(e.project.uri.fsPath);
+            if (normalizePath(w.uri.fsPath) === pwPath) {
+                persistRootProjectManagers(config, w, pwPath, { envManager: e.envManager }, promises);
+                return;
+            }
             const index = overrides.findIndex(
                 (s) =>
                     (!s.workspace || s.workspace === w.name) &&
@@ -417,6 +467,10 @@ export async function setPackageManager(edits: EditPackageManagerSettings[]): Pr
 
         es.forEach((e) => {
             const pwPath = normalizePath(e.project.uri.fsPath);
+            if (normalizePath(w.uri.fsPath) === pwPath) {
+                persistRootProjectManagers(config, w, pwPath, { packageManager: e.packageManager }, promises);
+                return;
+            }
             const index = overrides.findIndex((s) => normalizePath(path.resolve(w.uri.fsPath, s.path)) === pwPath);
             if (index >= 0) {
                 overrides[index].packageManager = e.packageManager;
@@ -802,29 +856,27 @@ export async function addPythonProjectSetting(edits: EditProjectSettings[]): Pro
             const pwPath = normalizePath(e.project.uri.fsPath);
             const isRoot = normalizePath(w.uri.fsPath) === pwPath;
 
-            // For workspace root projects in single-folder workspaces, use default settings
-            // instead of adding to pythonProjects with empty path
-            if (isRoot && !isMultiroot) {
-                // Remove existing entry if present (migration from buggy empty path)
+            // Workspace roots are already projects via their folder; persist the
+            // manager choice as folder-scoped defaults instead of a pythonProjects
+            // entry that duplicates the folder.
+            if (isRoot) {
+                persistRootProjectManagers(
+                    config,
+                    w,
+                    pwPath,
+                    {
+                        envManager: e.envManager ?? envManager,
+                        packageManager: e.packageManager ?? pkgManager,
+                    },
+                    promises,
+                );
                 const existingIndex = overrides.findIndex(
-                    (s) => normalizePath(path.resolve(w.uri.fsPath, s.path)) === pwPath,
+                    (s) =>
+                        (!s.workspace || s.workspace === w.name) &&
+                        normalizePath(path.resolve(w.uri.fsPath, s.path)) === pwPath,
                 );
                 if (existingIndex >= 0) {
                     overrides.splice(existingIndex, 1);
-                    overridesModified = true;
-                }
-
-                const effectiveEnvManager = e.envManager ?? envManager;
-                const effectivePkgManager = e.packageManager ?? pkgManager;
-                if (config.get('defaultEnvManager') !== effectiveEnvManager) {
-                    promises.push(
-                        config.update('defaultEnvManager', effectiveEnvManager, ConfigurationTarget.Workspace),
-                    );
-                }
-                if (config.get('defaultPackageManager') !== effectivePkgManager) {
-                    promises.push(
-                        config.update('defaultPackageManager', effectivePkgManager, ConfigurationTarget.Workspace),
-                    );
                 }
                 return;
             }
