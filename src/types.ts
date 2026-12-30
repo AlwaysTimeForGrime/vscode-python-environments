@@ -1396,7 +1396,9 @@ export interface PythonProjectModifyApi {
  * in some manner. For example, a PEP-723 compliant file can be treated as a project. A folder with a `pyproject.toml`,
  * or just python files can be treated as a project. All this allows you to do is set a python environment for that project.
  *
- * By default all `vscode.workspace.workspaceFolders` are treated as projects.
+ * Workspace folders are treated as Python projects only when they contain Python marker files
+ * (`*.py`, `*.pyi`, `*.ipynb`, `pyproject.toml`, `requirements.txt`, `Pipfile`, `pyvenv.cfg`, `mspythonconfig.json`),
+ * or when they are explicitly listed via `python-envs.pythonProjects`.
  */
 export interface PythonProjectApi extends PythonProjectCreationApi, PythonProjectGetterApi, PythonProjectModifyApi {}
 

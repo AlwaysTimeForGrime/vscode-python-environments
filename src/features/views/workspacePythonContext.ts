@@ -29,7 +29,7 @@ export const RESCAN_DEBOUNCE_MS = 500;
  */
 export const MARKER_GLOB =
     '**/{*.py,*.pyi,*.ipynb,pyproject.toml,requirements.txt,Pipfile,pyvenv.cfg,mspythonconfig.json}';
-const EXCLUDE = '**/{node_modules,.git,site-packages}/**';
+export const EXCLUDE = '**/{node_modules,.git,site-packages}/**';
 // `createFileSystemWatcher` has no exclude option, so the same folders are filtered in the handlers.
 const EXCLUDE_RE = /[\\/](node_modules|\.git|site-packages)[\\/]/;
 

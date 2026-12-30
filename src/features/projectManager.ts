@@ -3,6 +3,7 @@ import { Disposable, Event, EventEmitter, MarkdownString, Uri } from 'vscode';
 import type { IconPath, PythonProject } from '../api';
 import { DEFAULT_ENV_MANAGER_ID, DEFAULT_PACKAGE_MANAGER_ID } from '../common/constants';
 import { createSimpleDebounce } from '../common/utils/debounce';
+import type { WorkspacePythonProjectFilter } from './workspacePythonProjects';
 import {
     getConfiguration,
     getWorkspaceFolders,
@@ -80,6 +81,8 @@ export class PythonProjectManagerImpl implements PythonProjectManager {
     // Debounce the updateProjects method to avoid excessive update calls
     private readonly updateDebounce = createSimpleDebounce(100, () => this.updateProjects());
 
+    constructor(private readonly workspacePythonProjects?: WorkspacePythonProjectFilter) {}
+
     initialize(): void {
         // Load existing projects from settings without writing back to settings.
         // This avoids overwriting user-configured project settings with defaults on reload.
@@ -90,6 +93,13 @@ export class PythonProjectManagerImpl implements PythonProjectManager {
             onDidChangeWorkspaceFolders(() => {
                 this.updateDebounce.trigger();
             }),
+            ...(this.workspacePythonProjects
+                ? [
+                      this.workspacePythonProjects.onDidChange(() => {
+                          this.updateDebounce.trigger();
+                      }),
+                  ]
+                : []),
             onDidChangeConfiguration((e) => {
                 if (
                     e.affectsConfiguration('python-envs.defaultEnvManager') ||
@@ -169,8 +179,12 @@ export class PythonProjectManagerImpl implements PythonProjectManager {
             const config = getConfiguration('python-envs', w.uri);
             const overrides = config.get<PythonProjectSettings[]>('pythonProjects', []);
 
-            // Add the workspace root as a project if not already present
-            if (!newProjects.some((p) => p.uri.toString() === w.uri.toString())) {
+            // Only workspace roots with Python markers are projects. Explicit
+            // pythonProjects entries below are still honored as manual marks.
+            if (
+                (!this.workspacePythonProjects || this.workspacePythonProjects.qualifies(w)) &&
+                !newProjects.some((p) => p.uri.toString() === w.uri.toString())
+            ) {
                 newProjects.push(new PythonProjectsImpl(w.name, w.uri));
             }
 

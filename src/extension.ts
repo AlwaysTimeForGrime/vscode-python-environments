@@ -105,6 +105,7 @@ import { updateViewsAndStatus } from './features/views/revealHandler';
 import { TemporaryStateManager } from './features/views/temporaryStateManager';
 import { PythonEnvTreeItem } from './features/views/treeViewItems';
 import { registerWorkspacePythonContext } from './features/views/workspacePythonContext';
+import { WorkspacePythonProjectTracker } from './features/workspacePythonProjects';
 import { getEnvManagerAndPackageManagerConfigLevels, runPetInTerminalImpl } from './helpers';
 import {
     prepareInlineScriptFeatures,
@@ -146,6 +147,8 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
     // Track whether this is a Python workspace (drives the activity bar icon). Registered after the
     // `useEnvironmentsExtension` guard and the logger so failures are reported.
     registerWorkspacePythonContext(context.subscriptions);
+    const workspacePythonProjects = new WorkspacePythonProjectTracker();
+    context.subscriptions.push(workspacePythonProjects);
 
     ensureCorrectVersion();
 
@@ -173,7 +176,8 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
     const statusBar = new PythonStatusBarImpl();
     context.subscriptions.push(statusBar);
 
-    const projectManager: PythonProjectManager = new PythonProjectManagerImpl();
+    await workspacePythonProjects.ready;
+    const projectManager: PythonProjectManager = new PythonProjectManagerImpl(workspacePythonProjects);
     context.subscriptions.push(projectManager);
 
     const inlineScriptFeatureActivation = createInlineScriptFeatureActivation();
