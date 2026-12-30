@@ -304,6 +304,7 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
     }
 
     const environmentManagerRegistration = createDeferred<void>();
+    const initialEnvironmentSelection = createDeferred<void>();
     // The smoke-test-only consumer may attach after a startup failure has already occurred.
     void environmentManagerRegistration.promise.catch(() => undefined);
     setPythonApi(
@@ -313,6 +314,7 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
         terminalManager,
         envVarManager,
         environmentManagerRegistration.promise,
+        initialEnvironmentSelection.promise,
     );
     const api = await getPythonApi();
     const sysPythonManager = createDeferred<SysPythonManager>();
@@ -770,8 +772,6 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
             ]);
             environmentManagerRegistration.resolve();
 
-            await safeRegister('shellStartupVars', shellStartupVarsMgr.initialize());
-
             context.subscriptions.push(registerPackageWatchers(envManagers, terminalActivation, outputChannel));
 
             failureStage = 'envSelection';
@@ -784,6 +784,9 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
                 start.elapsedTime,
                 globalScopeDeferredRef,
             );
+            initialEnvironmentSelection.resolve();
+
+            await safeRegister('shellStartupVars', shellStartupVarsMgr.initialize());
 
             // One-time post-install consent prompt for interpreter discovery.
             // Fire-and-forget: the notification must not block activation, and
@@ -814,6 +817,7 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
             }
         } catch (error) {
             environmentManagerRegistration.reject(error);
+            initialEnvironmentSelection.resolve();
             inlineScriptManagerDependencies.reject(error);
             clearHangWatchdog();
             traceError('Failed to initialize environment managers:', error);

@@ -9,12 +9,10 @@ import type {
     Support,
 } from './capabilities';
 import { EnvironmentCapability, isKnownManagerCapability, PackageCapability } from './capabilities';
-import { INLINE_SCRIPT_MANAGER_ID } from './common/constants';
 import { traceError, traceInfo } from './common/logging';
 import { pickEnvironmentManager } from './common/pickers/managers';
 import { EventNames } from './common/telemetry/constants';
 import { sendTelemetryEvent } from './common/telemetry/sender';
-import { timeout } from './common/utils/asyncUtils';
 import { createDeferred } from './common/utils/deferred';
 import { checkUri, normalizePath } from './common/utils/pathUtils';
 import { handlePythonPath } from './common/utils/pythonPath';
@@ -69,11 +67,6 @@ import type {
     SetEnvironmentScope,
 } from './types';
 
-// Maximum time getEnvironment will block before serving the last-known environment while a
-// slow initial resolution/refresh continues in the background. Keeps consumers (e.g. Pylance's
-// workspace/configuration handler) from hanging on the full environment enumeration at startup.
-const GET_ENVIRONMENT_TIMEOUT_MS = 1000;
-const GET_ENVIRONMENT_TIMED_OUT = Symbol('getEnvironmentTimedOut');
 const CAPABILITY_TELEMETRY_VERSION_TIMEOUT_MS = 1000;
 
 type ManagerCapabilityQuery =
@@ -116,6 +109,7 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         private readonly envVarManager: EnvVarManager,
         private readonly disposables: Disposable[] = [],
         environmentManagerRegistration: Promise<void> = Promise.resolve(),
+        private readonly initialEnvironmentSelection: Promise<void> = Promise.resolve(),
     ) {
         this.__pythonTools = new PythonToolsApiImpl(envManagers, projectManager);
         this.__environmentManagerRegistration = environmentManagerRegistration;
@@ -491,41 +485,18 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
     async getEnvironment(scope: GetEnvironmentScope): Promise<PythonEnvironment | undefined> {
         const currentScope = checkUri(scope) as GetEnvironmentScope;
 
-        // Don't block callers (notably Pylance's workspace/configuration handler) on a potentially
-        // slow initial environment resolution/refresh. Race the real resolution against a short
-        // timeout; if it doesn't complete promptly, return the last-known environment for the scope.
-        // The resolution continues in the background and consumers are notified of the real value
-        // via onDidChangeEnvironment once it settles.
-        const resolution = (async () => {
-            await waitForEnvManager(currentScope ? [currentScope] : undefined);
-            const manager = this.envManagers.getEnvironmentManager(currentScope);
-            if (manager) {
-                void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.GetSelected, {
-                    scope: currentScope,
-                }).catch(logCapabilityQueryError);
-            }
-            return this.envManagers.getEnvironment(currentScope);
-        })();
-
-        const result = await Promise.race([
-            resolution,
-            timeout(GET_ENVIRONMENT_TIMEOUT_MS).then(() => GET_ENVIRONMENT_TIMED_OUT),
-        ]);
-        if (result !== GET_ENVIRONMENT_TIMED_OUT) {
-            return result as PythonEnvironment | undefined;
+        // Wait for the initial selection to settle before answering. Callers (ms-python's
+        // interpreter service, Pylance configuration) depend on the real selected environment,
+        // not a cold-start undefined that races the extension's startup.
+        await this.initialEnvironmentSelection;
+        await waitForEnvManager(currentScope ? [currentScope] : undefined);
+        const manager = this.envManagers.getEnvironmentManager(currentScope);
+        if (manager) {
+            void this.getEnvironmentManagerCapability(manager.id, EnvironmentCapability.GetSelected, {
+                scope: currentScope,
+            }).catch(logCapabilityQueryError);
         }
-
-        // Keep the background resolution alive so the cache/last-known value gets populated and the
-        // change event fires once it finishes.
-        resolution.catch((ex) => traceError('Failed to resolve environment in background', ex));
-        // Inline-script environments are reclaimed from a shared cache, and the manager withholds
-        // one it cannot prove is still safe. Serving the last-known value here would hand back the
-        // descriptor that decision just rejected, so only the timeout is skipped for them; every
-        // other manager keeps the fast fallback.
-        if (this.envManagers.getEnvironmentManager(currentScope)?.id === INLINE_SCRIPT_MANAGER_ID) {
-            return resolution;
-        }
-        return this.envManagers.getLastKnownEnvironment(currentScope);
+        return this.envManagers.getEnvironment(currentScope);
     }
     onDidChangeEnvironment: Event<DidChangeEnvironmentEventArgs> = this._onDidChangeEnvironment.event;
     async resolveEnvironment(context: ResolveEnvironmentContext): Promise<PythonEnvironment | undefined> {
@@ -707,6 +678,7 @@ export function setPythonApi(
     terminalManager: TerminalManager,
     envVarManager: EnvVarManager,
     environmentManagerRegistration: Promise<void> = Promise.resolve(),
+    initialEnvironmentSelection: Promise<void> = Promise.resolve(),
 ) {
     _deferred.resolve(
         new PythonEnvironmentApiImpl(
@@ -717,6 +689,7 @@ export function setPythonApi(
             envVarManager,
             [],
             environmentManagerRegistration,
+            initialEnvironmentSelection,
         ),
     );
 }

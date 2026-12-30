@@ -9,7 +9,7 @@ import {
     PythonProject,
 } from '../api';
 import { EnvironmentCapability, PackageCapability } from '../capabilities';
-import { INLINE_SCRIPT_MANAGER_ID, VENV_MANAGER_ID } from '../common/constants';
+import { VENV_MANAGER_ID } from '../common/constants';
 import * as logging from '../common/logging';
 import { EventNames } from '../common/telemetry/constants';
 import * as telemetry from '../common/telemetry/sender';
@@ -86,7 +86,7 @@ suite('PythonEnvironmentApiImpl - onDidChangePythonProjects', () => {
     });
 });
 
-suite('PythonEnvironmentApiImpl - getEnvironment timeout fallback', () => {
+suite('PythonEnvironmentApiImpl - getEnvironment waits for selection', () => {
     let clock: sinon.SinonFakeTimers;
 
     setup(() => {
@@ -98,107 +98,101 @@ suite('PythonEnvironmentApiImpl - getEnvironment timeout fallback', () => {
         sinon.restore();
     });
 
-    test('returns the last-known environment while a slower lookup continues in the background', async () => {
-        const scope = Uri.file('/workspace/script.py');
-        const lastKnown: PythonEnvironment = {
-            envId: { id: 'default', managerId: VENV_MANAGER_ID },
-            name: 'default',
-            displayName: 'default',
-            displayPath: '/env/default',
+    function createEnv(): PythonEnvironment {
+        return {
+            envId: { id: 'selected', managerId: VENV_MANAGER_ID },
+            name: 'selected',
+            displayName: 'selected',
+            displayPath: '/env/selected',
             version: '3.11.0',
-            environmentPath: Uri.file('/env/default'),
-            execInfo: { run: { executable: '/env/default/python', args: [] } },
-            sysPrefix: '/env/default',
+            environmentPath: Uri.file('/env/selected'),
+            execInfo: { run: { executable: '/env/selected/python', args: [] } },
+            sysPrefix: '/env/selected',
         };
-        let resolveEnvironment: ((value: PythonEnvironment | undefined) => void) | undefined;
+    }
 
+    function createBaseArgs(getEnvironment: sinon.SinonStub): unknown[] {
+        type ApiArgs = ConstructorParameters<typeof PythonEnvironmentApiImpl>;
         const mockProjectManager = {
             getProjects: () => [],
             onDidChangeProjects: new EventEmitter<void>().event,
         } as unknown as PythonProjectManager;
-
-        type ApiArgs = ConstructorParameters<typeof PythonEnvironmentApiImpl>;
         const mockEnvManagers = {
             onDidChangeActiveEnvironment: new EventEmitter().event,
             onDidChangePackageProviderPackages: new EventEmitter().event,
-            getEnvironment: sinon.stub().returns(
-                new Promise<PythonEnvironment | undefined>((resolve) => {
-                    resolveEnvironment = resolve;
-                }),
-            ),
-            getLastKnownEnvironment: sinon.stub().withArgs(scope).returns(lastKnown),
+            getEnvironment,
+            getLastKnownEnvironment: sinon.stub().returns(undefined),
             getEnvironmentManager: sinon.stub().returns({
                 id: VENV_MANAGER_ID,
                 getCapability: sinon.stub().resolves({ supported: true }),
                 getVersion: sinon.stub().resolves(undefined),
             }),
         } as unknown as ApiArgs[0];
-        const mockProjectCreators = {} as unknown as ApiArgs[2];
-        const mockTerminalManager = {} as unknown as ApiArgs[3];
-        const mockEnvVarManager = {
-            onDidChangeEnvironmentVariables: new EventEmitter().event,
-        } as unknown as ApiArgs[4];
-
-        const api = new PythonEnvironmentApiImpl(
+        return [
             mockEnvManagers,
             mockProjectManager,
-            mockProjectCreators,
-            mockTerminalManager,
-            mockEnvVarManager,
-        );
-
-        const pending = api.getEnvironment(scope);
-        await clock.tickAsync(1_000);
-
-        assert.strictEqual(await pending, lastKnown);
-        resolveEnvironment?.(undefined);
-    });
-
-    test('waits for the real resolution for inline-script scopes instead of serving last-known', async () => {
-        const scope = Uri.file('/w/script.py');
-        const lastKnown = {
-            name: 'stale',
-            displayName: 'stale',
-            displayPath: '/env/stale',
-            version: '3.12.0',
-            environmentPath: Uri.file('/env/stale'),
-            execInfo: { run: { executable: '/env/stale/python', args: [] } },
-            sysPrefix: '/env/stale',
-        } as unknown as PythonEnvironment;
-        let resolveEnvironment: ((value: PythonEnvironment | undefined) => void) | undefined;
-
-        type ApiArgs = ConstructorParameters<typeof PythonEnvironmentApiImpl>;
-        const mockEnvManagers = {
-            onDidChangeActiveEnvironment: new EventEmitter().event,
-            onDidChangePackageProviderPackages: new EventEmitter().event,
-            getEnvironment: sinon.stub().returns(
-                new Promise<PythonEnvironment | undefined>((resolve) => {
-                    resolveEnvironment = resolve;
-                }),
-            ),
-            getLastKnownEnvironment: sinon.stub().returns(lastKnown),
-            getEnvironmentManager: sinon.stub().returns({
-                id: INLINE_SCRIPT_MANAGER_ID,
-                getCapability: sinon.stub().resolves({ supported: true }),
-                getVersion: sinon.stub().resolves(undefined),
-            }),
-        } as unknown as ApiArgs[0];
-
-        const api = new PythonEnvironmentApiImpl(
-            mockEnvManagers,
-            { getProjects: () => [], onDidChangeProjects: new EventEmitter<void>().event } as unknown as ApiArgs[1],
             {} as unknown as ApiArgs[2],
             {} as unknown as ApiArgs[3],
             { onDidChangeEnvironmentVariables: new EventEmitter().event } as unknown as ApiArgs[4],
+            [],
+            Promise.resolve(),
+        ];
+    }
+
+    test('waits for pending environment resolution instead of serving last-known', async () => {
+        const scope = Uri.file('/workspace/script.py');
+        const selected = createEnv();
+        let resolveEnvironment: ((value: PythonEnvironment | undefined) => void) | undefined;
+        const getEnvironment = sinon.stub().returns(
+            new Promise<PythonEnvironment | undefined>((resolve) => {
+                resolveEnvironment = resolve;
+            }),
         );
+        const args = createBaseArgs(getEnvironment);
+        (args[0] as { getLastKnownEnvironment: sinon.SinonStub }).getLastKnownEnvironment = sinon
+            .stub()
+            .returns(createEnv());
+        const ApiCtor = PythonEnvironmentApiImpl as unknown as new (
+            ...ctorArgs: unknown[]
+        ) => PythonEnvironmentApiImpl;
+        const api = new ApiCtor(...args);
 
         const pending = api.getEnvironment(scope);
-        await clock.tickAsync(2_000);
-        // The manager withheld the environment; serving last-known would hand back exactly the
-        // descriptor that decision rejected.
-        resolveEnvironment?.(undefined);
+        let settled = false;
+        void pending.then(() => {
+            settled = true;
+        });
+        await clock.tickAsync(5_000);
+        assert.strictEqual(settled, false, 'getEnvironment must wait for environment resolution');
+        resolveEnvironment?.(selected);
 
-        assert.strictEqual(await pending, undefined);
+        assert.strictEqual(await pending, selected);
+    });
+
+    test('waits for initial environment selection readiness before querying envManagers', async () => {
+        const scope = Uri.file('/workspace/script.py');
+        const selected = createEnv();
+        const getEnvironment = sinon.stub().resolves(selected);
+        const args = createBaseArgs(getEnvironment);
+        const initialSelection = createDeferred<void>();
+        args.push(initialSelection.promise);
+        const ApiCtor = PythonEnvironmentApiImpl as unknown as new (
+            ...ctorArgs: unknown[]
+        ) => PythonEnvironmentApiImpl;
+        const api = new ApiCtor(...args);
+
+        const pending = api.getEnvironment(scope);
+        let settled = false;
+        void pending.then(() => {
+            settled = true;
+        });
+        await clock.tickAsync(5_000);
+        assert.strictEqual(settled, false, 'getEnvironment must wait for initial selection');
+        assert.strictEqual(getEnvironment.called, false, 'envManagers must not be queried before selection');
+
+        initialSelection.resolve();
+        assert.strictEqual(await pending, selected);
+        assert.strictEqual(getEnvironment.calledOnce, true);
     });
 });
 
