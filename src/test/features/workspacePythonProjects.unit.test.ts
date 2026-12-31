@@ -28,27 +28,42 @@ suite('Workspace Python project tracker', () => {
     let findFilesStub: sinon.SinonStub;
     let openDocsStub: sinon.SinonStub;
     let foldersStub: sinon.SinonStub;
+    let workspaceFileStub: sinon.SinonStub;
+    let readFileStub: sinon.SinonStub;
     let statStub: sinon.SinonStub;
     let foldersChangeEmitter: EventEmitter<any>;
     let openDocEmitter: EventEmitter<any>;
+    let saveDocEmitter: EventEmitter<any>;
     let watcherCallbacks: {
         create?: (uri: Uri) => void;
+        change?: (uri: Uri) => void;
+        delete?: (uri: Uri) => void;
+    };
+    let wsWatcherCallbacks: {
+        create?: (uri: Uri) => void;
+        change?: (uri: Uri) => void;
         delete?: (uri: Uri) => void;
     };
     let pyFolder: WorkspaceFolder;
     let jsFolder: WorkspaceFolder;
+    let wsFileUri: Uri;
     let disposables: Disposable[];
 
     setup(() => {
         clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         pyFolder = folder(path.join('C:', 'repo', 'guardian'), 'guardian', 0);
         jsFolder = folder(path.join('C:', 'repo', 'reflex-web'), 'reflex-web', 1);
+        wsFileUri = Uri.file(path.join('C:', 'repo', 'cerberus.code-workspace'));
         foldersChangeEmitter = new EventEmitter<any>();
         openDocEmitter = new EventEmitter<any>();
+        saveDocEmitter = new EventEmitter<any>();
         watcherCallbacks = {};
+        wsWatcherCallbacks = {};
         disposables = [];
 
         foldersStub = sinon.stub(workspaceApis, 'getWorkspaceFolders').returns([pyFolder, jsFolder]);
+        workspaceFileStub = sinon.stub(workspaceApis, 'getWorkspaceFile').returns(undefined);
+        readFileStub = sinon.stub(workspaceFs, 'readFile').resolves(Buffer.from('{}', 'utf-8'));
         sinon.stub(workspaceApis, 'getWorkspaceFolder').callsFake((uri: Uri) => {
             if (uri.fsPath.startsWith(pyFolder.uri.fsPath)) {
                 return pyFolder;
@@ -71,18 +86,25 @@ suite('Workspace Python project tracker', () => {
             foldersChangeEmitter.event(listener),
         );
         sinon.stub(workspaceApis, 'onDidOpenTextDocument').callsFake((listener: any) => openDocEmitter.event(listener));
-        sinon.stub(workspaceApis, 'createFileSystemWatcher').returns({
-            dispose: sinon.stub(),
-            onDidCreate: (cb: (uri: Uri) => void) => {
-                watcherCallbacks.create = cb;
-                return { dispose: sinon.stub() };
-            },
-            onDidChange: sinon.stub(),
-            onDidDelete: (cb: (uri: Uri) => void) => {
-                watcherCallbacks.delete = cb;
-                return { dispose: sinon.stub() };
-            },
-        } as any);
+        sinon.stub(workspaceApis, 'onDidSaveTextDocument').callsFake((listener: any) => saveDocEmitter.event(listener));
+        sinon.stub(workspaceApis, 'createFileSystemWatcher').callsFake((pattern: any) => {
+            const target = pattern instanceof RelativePattern ? wsWatcherCallbacks : watcherCallbacks;
+            return {
+                dispose: sinon.stub(),
+                onDidCreate: (cb: (uri: Uri) => void) => {
+                    target.create = cb;
+                    return { dispose: sinon.stub() };
+                },
+                onDidChange: (cb: (uri: Uri) => void) => {
+                    target.change = cb;
+                    return { dispose: sinon.stub() };
+                },
+                onDidDelete: (cb: (uri: Uri) => void) => {
+                    target.delete = cb;
+                    return { dispose: sinon.stub() };
+                },
+            } as any;
+        });
         statStub = sinon.stub(workspaceFs, 'stat').resolves({
             type: FileType.File,
             ctime: 0,
@@ -212,5 +234,187 @@ suite('Workspace Python project tracker', () => {
 
         assert.strictEqual(tracker.qualifies(newFolder), true);
         assert.strictEqual(openDocsStub.called, true);
+    });
+
+    test('explicit isPython: true qualifies folder without markers and skips findFiles', async () => {
+        workspaceFileStub.returns(wsFileUri);
+        readFileStub.resolves(
+            Buffer.from(
+                JSON.stringify({
+                    folders: [{ path: 'reflex-web', isPython: true }],
+                }),
+                'utf-8',
+            ),
+        );
+        findFilesStub.resolves([]);
+
+        const tracker = new WorkspacePythonProjectTracker();
+        disposables.push(tracker);
+        await tracker.ready;
+
+        assert.strictEqual(tracker.qualifies(jsFolder), true);
+        assert.deepStrictEqual(tracker.getClassification(jsFolder), {
+            folderUri: jsFolder.uri,
+            folderName: jsFolder.name,
+            isPython: true,
+            source: 'explicit',
+        });
+        // findFiles should only run for the omitted folder (guardian), not explicit reflex-web.
+        assert.strictEqual(findFilesStub.callCount, 1);
+        assert.strictEqual(findFilesStub.firstCall.args[0].baseUri.fsPath, pyFolder.uri.fsPath);
+        assert.strictEqual(tracker.getClassification(pyFolder).source, 'none');
+
+        // Marker delete must not clear an explicit true folder.
+        watcherCallbacks.delete?.(Uri.file(path.join(jsFolder.uri.fsPath, 'main.py')));
+        await clock.tickAsync(WORKSPACE_FOLDER_RESCAN_DEBOUNCE_MS);
+        await flush();
+        assert.strictEqual(tracker.qualifies(jsFolder), true);
+        assert.strictEqual(tracker.getClassification(jsFolder).source, 'explicit');
+    });
+
+    test('explicit isPython: false vetoes markers, open python docs, and created files', async () => {
+        workspaceFileStub.returns(wsFileUri);
+        readFileStub.resolves(
+            Buffer.from(
+                JSON.stringify({
+                    folders: [{ path: 'guardian', isPython: false }],
+                }),
+                'utf-8',
+            ),
+        );
+
+        const tracker = new WorkspacePythonProjectTracker();
+        disposables.push(tracker);
+        await tracker.ready;
+
+        assert.strictEqual(tracker.qualifies(pyFolder), false);
+        assert.deepStrictEqual(tracker.getClassification(pyFolder), {
+            folderUri: pyFolder.uri,
+            folderName: pyFolder.name,
+            isPython: false,
+            source: 'explicit',
+        });
+
+        openDocEmitter.fire({ languageId: 'python', uri: Uri.file(path.join(pyFolder.uri.fsPath, 'app.py')) });
+        watcherCallbacks.create?.(Uri.file(path.join(pyFolder.uri.fsPath, 'new.py')));
+        await flush();
+
+        assert.strictEqual(tracker.qualifies(pyFolder), false);
+        assert.strictEqual(tracker.getClassification(pyFolder).source, 'explicit');
+        assert.strictEqual(statStub.called, false);
+    });
+
+    test('fires onDidChange when a detected Python folder becomes explicit isPython: true', async () => {
+        workspaceFileStub.returns(wsFileUri);
+        readFileStub.resolves(
+            Buffer.from(
+                JSON.stringify({
+                    folders: [{ path: 'guardian' }, { path: 'reflex-web' }],
+                }),
+                'utf-8',
+            ),
+        );
+
+        const tracker = new WorkspacePythonProjectTracker();
+        disposables.push(tracker);
+        await tracker.ready;
+        assert.deepStrictEqual(tracker.getClassification(pyFolder), {
+            folderUri: pyFolder.uri,
+            folderName: pyFolder.name,
+            isPython: true,
+            source: 'detected',
+        });
+
+        const changed: WorkspaceFolder[] = [];
+        tracker.onDidChange((folders) => changed.push(...folders));
+        readFileStub.resolves(
+            Buffer.from(
+                `{
+                    // promote guardian to explicit
+                    "folders": [
+                        { "path": "guardian", "isPython": true, },
+                        { "path": "reflex-web", "isPython": false }
+                    ]
+                }`,
+                'utf-8',
+            ),
+        );
+
+        saveDocEmitter.fire({ uri: wsFileUri });
+        await flush();
+        await flush();
+
+        assert.deepStrictEqual(tracker.getClassification(pyFolder), {
+            folderUri: pyFolder.uri,
+            folderName: pyFolder.name,
+            isPython: true,
+            source: 'explicit',
+        });
+        assert.deepStrictEqual(tracker.getClassification(jsFolder), {
+            folderUri: jsFolder.uri,
+            folderName: jsFolder.name,
+            isPython: false,
+            source: 'explicit',
+        });
+        assert.ok(changed.includes(pyFolder));
+        assert.ok(changed.includes(jsFolder));
+    });
+
+    test('retains last valid explicit flags when workspace file is malformed mid-edit', async () => {
+        workspaceFileStub.returns(wsFileUri);
+        readFileStub.resolves(
+            Buffer.from(
+                JSON.stringify({
+                    folders: [
+                        { path: 'guardian', isPython: false },
+                        { path: 'reflex-web', isPython: true },
+                    ],
+                }),
+                'utf-8',
+            ),
+        );
+
+        const tracker = new WorkspacePythonProjectTracker();
+        disposables.push(tracker);
+        await tracker.ready;
+        assert.strictEqual(tracker.qualifies(pyFolder), false);
+        assert.strictEqual(tracker.qualifies(jsFolder), true);
+
+        readFileStub.resolves(Buffer.from('{ "folders": [ { "path": "guardian",', 'utf-8'));
+        wsWatcherCallbacks.change?.(wsFileUri);
+        await clock.tickAsync(WORKSPACE_FOLDER_RESCAN_DEBOUNCE_MS);
+        await flush();
+
+        assert.strictEqual((logging.traceError as sinon.SinonStub).called, true);
+        assert.strictEqual(tracker.qualifies(pyFolder), false);
+        assert.strictEqual(tracker.getClassification(pyFolder).source, 'explicit');
+        assert.strictEqual(tracker.qualifies(jsFolder), true);
+        assert.strictEqual(tracker.getClassification(jsFolder).source, 'explicit');
+    });
+
+    test('clears explicit flags and falls back to marker detection when workspace file is deleted', async () => {
+        workspaceFileStub.returns(wsFileUri);
+        readFileStub.resolves(
+            Buffer.from(
+                JSON.stringify({
+                    folders: [{ path: 'guardian', isPython: false }],
+                }),
+                'utf-8',
+            ),
+        );
+
+        const tracker = new WorkspacePythonProjectTracker();
+        disposables.push(tracker);
+        await tracker.ready;
+        assert.strictEqual(tracker.qualifies(pyFolder), false);
+
+        const notFound = Object.assign(new Error('missing'), { code: 'ENOENT' });
+        readFileStub.rejects(notFound);
+        wsWatcherCallbacks.delete?.(wsFileUri);
+        await clock.tickAsync(WORKSPACE_FOLDER_RESCAN_DEBOUNCE_MS);
+        await flush();
+
+        assert.strictEqual(tracker.qualifies(pyFolder), true);
+        assert.strictEqual(tracker.getClassification(pyFolder).source, 'detected');
     });
 });

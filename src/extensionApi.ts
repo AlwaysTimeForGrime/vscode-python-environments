@@ -17,6 +17,7 @@ import { createDeferred } from './common/utils/deferred';
 import { checkUri, normalizePath } from './common/utils/pathUtils';
 import { handlePythonPath } from './common/utils/pythonPath';
 import { waitForAllEnvManagers, waitForEnvManager, waitForEnvManagerId } from './features/common/managerReady';
+import { getWorkspaceFolder } from './common/workspace.apis';
 import type { ProjectCreators } from './features/creators/projectCreators';
 import { isDiscoveryConsented } from './features/discoveryConsent';
 import type { EnvironmentManagers } from './features/envManagers';
@@ -26,6 +27,7 @@ import { runInBackground } from './features/execution/runInBackground';
 import type { PythonProjectManager } from './features/projectManager';
 import { runInTerminal } from './features/terminal/runInTerminal';
 import { TerminalManager } from './features/terminal/terminalManager';
+import type { WorkspacePythonProjectFilter } from './features/workspacePythonProjects';
 import { PythonToolsApiImpl } from './internal/pythonTools';
 import type { PythonToolsApi } from './internal/pythonToolsApi';
 import { PythonEnvironmentImpl, PythonPackageImpl } from './managers/common/models';
@@ -40,6 +42,7 @@ import type {
     DidChangePackagesEventArgs,
     DidChangePythonProjectsEventArgs,
     EnvironmentManager,
+    FolderPythonClassification,
     GetEnvironmentScope,
     GetEnvironmentsScope,
     GetPackageAvailableVersionsOptions,
@@ -95,6 +98,7 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
     private readonly _onDidChangeEnvironments = new EventEmitter<DidChangeEnvironmentsEventArgs>();
     private readonly _onDidChangeEnvironment = new EventEmitter<DidChangeEnvironmentEventArgs>();
     private readonly _onDidChangePythonProjects = new EventEmitter<DidChangePythonProjectsEventArgs>();
+    private readonly _onDidChangeFolderClassifications = new EventEmitter<readonly FolderPythonClassification[]>();
     private readonly _onDidChangePackages = new EventEmitter<DidChangePackagesEventArgs>();
     private readonly _onDidChangeEnvironmentVariables = new EventEmitter<DidChangeEnvironmentVariablesEventArgs>();
     // Tracks the last-known project set so we can compute an added/removed delta
@@ -110,6 +114,7 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         private readonly disposables: Disposable[] = [],
         environmentManagerRegistration: Promise<void> = Promise.resolve(),
         private readonly initialEnvironmentSelection: Promise<void> = Promise.resolve(),
+        private readonly workspacePythonProjects?: WorkspacePythonProjectFilter,
     ) {
         this.__pythonTools = new PythonToolsApiImpl(envManagers, projectManager);
         this.__environmentManagerRegistration = environmentManagerRegistration;
@@ -119,6 +124,7 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
             this._onDidChangeEnvironment,
             this._onDidChangeEnvironments,
             this._onDidChangePythonProjects,
+            this._onDidChangeFolderClassifications,
             this._onDidChangePackages,
             this._onDidChangeEnvironmentVariables,
             this.envManagers.onDidChangePackageProviderPackages((e) => this._onDidChangePackages.fire(e)),
@@ -130,6 +136,13 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
                 );
             }),
             this.envVarManager.onDidChangeEnvironmentVariables((e) => this._onDidChangeEnvironmentVariables.fire(e)),
+            ...(this.workspacePythonProjects
+                ? [
+                      this.workspacePythonProjects.onDidChange(() => {
+                          this._onDidChangeFolderClassifications.fire(this.getFolderClassifications());
+                      }),
+                  ]
+                : []),
             this.projectManager.onDidChangeProjects(() => {
                 const current = this.projectManager.getProjects();
                 const currentByUri = new Map(current.map((p) => [p.uri.toString(), p] as const));
@@ -622,6 +635,25 @@ export class PythonEnvironmentApiImpl implements PythonEnvironmentApi {
         return this.projectManager.getProjects();
     }
     onDidChangePythonProjects: Event<DidChangePythonProjectsEventArgs> = this._onDidChangePythonProjects.event;
+    onDidChangeFolderClassifications: Event<readonly FolderPythonClassification[]> =
+        this._onDidChangeFolderClassifications.event;
+    getFolderClassification(uri: Uri): FolderPythonClassification | undefined {
+        const checked = checkUri(uri) as Uri;
+        if (!this.workspacePythonProjects?.getClassification) {
+            return undefined;
+        }
+        const folder = getWorkspaceFolder(checked);
+        if (folder) {
+            return this.workspacePythonProjects.getClassification(folder);
+        }
+        const targetPath = normalizePath(checked.fsPath);
+        return this.getFolderClassifications().find(
+            (entry) => normalizePath(entry.folderUri.fsPath) === targetPath,
+        );
+    }
+    getFolderClassifications(): readonly FolderPythonClassification[] {
+        return this.workspacePythonProjects?.getClassifications?.() ?? [];
+    }
     getPythonProject(uri: Uri): PythonProject | undefined {
         return this.projectManager.get(checkUri(uri) as Uri);
     }
@@ -679,6 +711,7 @@ export function setPythonApi(
     envVarManager: EnvVarManager,
     environmentManagerRegistration: Promise<void> = Promise.resolve(),
     initialEnvironmentSelection: Promise<void> = Promise.resolve(),
+    workspacePythonProjects?: WorkspacePythonProjectFilter,
 ) {
     _deferred.resolve(
         new PythonEnvironmentApiImpl(
@@ -690,6 +723,7 @@ export function setPythonApi(
             [],
             environmentManagerRegistration,
             initialEnvironmentSelection,
+            workspacePythonProjects,
         ),
     );
 }

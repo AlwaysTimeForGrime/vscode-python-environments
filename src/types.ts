@@ -1391,16 +1391,46 @@ export interface PythonProjectModifyApi {
     onDidChangePythonProjects: Event<DidChangePythonProjectsEventArgs>;
 }
 
+export type FolderPythonClassificationSource = 'explicit' | 'detected' | 'none';
+
+export interface FolderPythonClassification {
+    readonly folderUri: Uri;
+    readonly folderName: string;
+    readonly isPython: boolean;
+    readonly source: FolderPythonClassificationSource;
+}
+
+export interface PythonFolderClassificationApi {
+    /**
+     * Returns the current Python classification for the workspace folder matching
+     * or containing `uri`, or `undefined` when outside the workspace.
+     */
+    getFolderClassification(uri: Uri): FolderPythonClassification | undefined;
+
+    /**
+     * Returns the current Python classification for all workspace folders.
+     */
+    getFolderClassifications(): readonly FolderPythonClassification[];
+
+    /**
+     * Fired whenever any workspace folder's `isPython` status or classification
+     * `source` (`explicit` / `detected` / `none`) changes.
+     */
+    onDidChangeFolderClassifications: Event<readonly FolderPythonClassification[]>;
+}
+
 /**
  * The API for interacting with Python projects. A project in python is any folder or file that is a contained
  * in some manner. For example, a PEP-723 compliant file can be treated as a project. A folder with a `pyproject.toml`,
  * or just python files can be treated as a project. All this allows you to do is set a python environment for that project.
  *
- * Workspace folders are treated as Python projects only when they contain Python marker files
- * (`*.py`, `*.pyi`, `*.ipynb`, `pyproject.toml`, `requirements.txt`, `Pipfile`, `pyvenv.cfg`, `mspythonconfig.json`),
- * or when they are explicitly listed via `python-envs.pythonProjects`.
+ * Workspace folders are treated as Python projects when explicitly marked with
+ * `"isPython": true` in `.code-workspace`, when they contain Python marker files
+ * (`*.py`, `*.pyi`, `*.ipynb`, `pyproject.toml`, `requirements.txt`, `Pipfile`, `pyvenv.cfg`, `mspythonconfig.json`)
+ * without an explicit `"isPython": false` override, or when listed via `python-envs.pythonProjects`.
  */
-export interface PythonProjectApi extends PythonProjectCreationApi, PythonProjectGetterApi, PythonProjectModifyApi {}
+export interface PythonProjectApi
+    extends PythonProjectCreationApi, PythonProjectGetterApi, PythonProjectModifyApi, PythonFolderClassificationApi {}
 
 export interface PythonTerminalCreateOptions extends TerminalOptions {
     /**

@@ -319,6 +319,7 @@ export async function activate(context: ExtensionContext): Promise<PythonEnviron
         envVarManager,
         environmentManagerRegistration.promise,
         initialEnvironmentSelection.promise,
+        workspacePythonProjects,
     );
     const api = await getPythonApi();
     const sysPythonManager = createDeferred<SysPythonManager>();

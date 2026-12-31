@@ -18,6 +18,8 @@ import { PythonEnvironmentApiImpl } from '../extensionApi';
 import * as managerReady from '../features/common/managerReady';
 import * as discoveryConsent from '../features/discoveryConsent';
 import type { PythonProjectManager } from '../features/projectManager';
+import type { WorkspacePythonProjectFilter } from '../features/workspacePythonProjects';
+import * as workspaceApis from '../common/workspace.apis';
 import { InternalEnvironmentManager, InternalPackageManager } from '../managers/common/registeredManagers';
 import { createMockPythonEnvironment } from './mocks/pythonEnvironment';
 
@@ -83,6 +85,78 @@ suite('PythonEnvironmentApiImpl - onDidChangePythonProjects', () => {
             (firedEventPayload as { removed: PythonProject[] }).removed[0].uri.fsPath,
             newProject.uri.fsPath,
         );
+        assert.strictEqual(api.getFolderClassifications().length, 0);
+        assert.strictEqual(api.getFolderClassification(newProject.uri), undefined);
+    });
+
+    test('exposes per-folder Python classifications and change events', () => {
+        const folderA = { uri: Uri.file('/workspace/bench'), name: 'bench', index: 0 };
+        const folderB = { uri: Uri.file('/workspace/reflex-web'), name: 'reflex-web', index: 1 };
+        const getWorkspaceFolderStub = sinon.stub(workspaceApis, 'getWorkspaceFolder').callsFake((uri: Uri) => {
+            if (uri.fsPath.startsWith(folderA.uri.fsPath)) {
+                return folderA;
+            }
+            if (uri.fsPath.startsWith(folderB.uri.fsPath)) {
+                return folderB;
+            }
+            return undefined;
+        });
+
+        try {
+            const onDidChangeFilter = new EventEmitter<readonly typeof folderA[]>();
+            let classifications = [
+                { folderUri: folderA.uri, folderName: 'bench', isPython: true, source: 'detected' as const },
+                { folderUri: folderB.uri, folderName: 'reflex-web', isPython: false, source: 'explicit' as const },
+            ];
+            const filter: WorkspacePythonProjectFilter = {
+                onDidChange: onDidChangeFilter.event,
+                qualifies: (f) =>
+                    classifications.find((c) => c.folderUri.toString() === f.uri.toString())?.isPython === true,
+                getClassification: (f) => classifications.find((c) => c.folderUri.toString() === f.uri.toString())!,
+                getClassifications: () => classifications,
+            };
+
+            type ApiArgs = ConstructorParameters<typeof PythonEnvironmentApiImpl>;
+            const api = new PythonEnvironmentApiImpl(
+                {
+                    onDidChangeActiveEnvironment: new EventEmitter().event,
+                    onDidChangePackageProviderPackages: new EventEmitter().event,
+                } as unknown as ApiArgs[0],
+                {
+                    getProjects: () => [],
+                    onDidChangeProjects: new EventEmitter().event,
+                } as unknown as PythonProjectManager,
+                {} as unknown as ApiArgs[2],
+                {} as unknown as ApiArgs[3],
+                {
+                    onDidChangeEnvironmentVariables: new EventEmitter().event,
+                } as unknown as ApiArgs[4],
+                [],
+                Promise.resolve(),
+                Promise.resolve(),
+                filter,
+            );
+
+            assert.deepStrictEqual(api.getFolderClassifications(), classifications);
+            assert.deepStrictEqual(
+                api.getFolderClassification(Uri.file('/workspace/bench/src/app.py')),
+                classifications[0],
+            );
+            assert.strictEqual(api.getFolderClassification(Uri.file('/outside/file.py')), undefined);
+
+            const events: unknown[] = [];
+            api.onDidChangeFolderClassifications((next) => events.push(next));
+            classifications = [
+                { folderUri: folderA.uri, folderName: 'bench', isPython: true, source: 'explicit' as const },
+                { folderUri: folderB.uri, folderName: 'reflex-web', isPython: false, source: 'explicit' as const },
+            ];
+            onDidChangeFilter.fire([folderA]);
+
+            assert.strictEqual(events.length, 1);
+            assert.deepStrictEqual(events[0], classifications);
+        } finally {
+            getWorkspaceFolderStub.restore();
+        }
     });
 });
 
